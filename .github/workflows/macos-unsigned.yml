@@ -33,10 +33,22 @@ jobs:
 
       - name: Build unsigned macOS app
         run: |
-          flutter build macos \
+          flutter build macos --config-only \
             --dart-define=FLAVOR="Direct" \
             --dart-define=APP_STORE="" \
             --dart-define=UPDATE_CHECK="false"
+
+          xcodebuild \
+            -workspace macos/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -derivedDataPath build/macos \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
 
       - name: Compress macOS app
         run: |
