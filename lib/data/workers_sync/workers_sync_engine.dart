@@ -43,6 +43,7 @@ class WorkersSyncEngine extends ChangeNotifier {
     required this.state,
     required this.stateFile,
     required this.local,
+    this.onNotePushed,
   });
 
   static final log = Logger('WorkersSyncEngine');
@@ -51,8 +52,10 @@ class WorkersSyncEngine extends ChangeNotifier {
   final WorkersSyncState state;
   final File stateFile;
   final WorkersSyncLocalAdapter local;
+  final void Function(String noteId, int version)? onNotePushed;
 
   bool _isSyncing = false;
+  bool _syncRequestedAgain = false;
   bool get isSyncing => _isSyncing;
   int get pendingCount => state.pendingCount;
   int? get lastSyncAtMs => state.lastSyncAtMs;
@@ -108,20 +111,29 @@ class WorkersSyncEngine extends ChangeNotifier {
     await persistState();
   }
 
-  /// Runs a full push -> pull sync cycle. No-op if already syncing.
+  /// Runs a full push -> pull sync cycle.
+  /// If called while already syncing, queues one immediate follow-up cycle
+  /// so WebSocket `note_updated` events are never dropped.
   Future<void> syncNow() async {
-    if (_isSyncing) return;
+    if (_isSyncing) {
+      _syncRequestedAgain = true;
+      return;
+    }
     _isSyncing = true;
     notifyListeners();
 
     try {
-      await _pushPendingOps();
-      await _pullRemoteChanges();
+      do {
+        _syncRequestedAgain = false;
+        await _pushPendingOps();
+        await _pullRemoteChanges();
+      } while (_syncRequestedAgain);
     } catch (e, st) {
       log.warning('Workers sync cycle failed: $e', e, st);
       state.lastError = e.toString();
     } finally {
       _isSyncing = false;
+      _syncRequestedAgain = false;
       await persistState();
       notifyListeners();
     }
@@ -186,6 +198,7 @@ class WorkersSyncEngine extends ChangeNotifier {
       serverVersion: meta.version,
       isDeleted: meta.isDeleted,
     );
+    onNotePushed?.call(meta.noteId, meta.version);
   }
 
   Future<void> _pushRename(PendingSyncOp op) async {
@@ -201,6 +214,7 @@ class WorkersSyncEngine extends ChangeNotifier {
       serverVersion: meta.version,
       isDeleted: meta.isDeleted,
     );
+    onNotePushed?.call(meta.noteId, meta.version);
   }
 
   Future<void> _pushDelete(PendingSyncOp op) async {
@@ -212,6 +226,7 @@ class WorkersSyncEngine extends ChangeNotifier {
       serverVersion: meta.version,
       isDeleted: true,
     );
+    onNotePushed?.call(meta.noteId, meta.version);
   }
 
   Future<void> _pullRemoteChanges() async {

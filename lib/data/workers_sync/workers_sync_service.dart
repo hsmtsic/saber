@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,7 @@ import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/workers_sync/workers_sync_client.dart';
 import 'package:saber/data/workers_sync/workers_sync_engine.dart';
 import 'package:saber/data/workers_sync/workers_sync_state.dart';
+import 'package:saber/data/workers_sync/workers_sync_ws.dart';
 
 /// App-wide configuration and lifecycle wrapper for [WorkersSyncEngine].
 ///
@@ -98,6 +100,11 @@ class WorkersSyncService extends ChangeNotifier {
   String? _serverUrl;
   String? _deviceToken;
   WorkersSyncEngine? _engine;
+  WorkersSyncWsClient? _wsClient;
+  StreamSubscription<WorkersSyncEvent>? _wsSub;
+  Timer? _autoSyncTimer;
+
+  static const _autoSyncDebounce = Duration(milliseconds: 500);
 
   String? get serverUrl => _serverUrl;
   bool get hasToken => _deviceToken != null && _deviceToken!.isNotEmpty;
@@ -129,6 +136,12 @@ class WorkersSyncService extends ChangeNotifier {
   }
 
   Future<void> clearConfig() async {
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = null;
+    await _wsSub?.cancel();
+    _wsSub = null;
+    await _wsClient?.dispose();
+    _wsClient = null;
     _engine?.removeListener(_relayEngineUpdates);
     _engine?.client.close();
     _engine = null;
@@ -139,26 +152,65 @@ class WorkersSyncService extends ChangeNotifier {
   }
 
   Future<void> _activate(String url, String token) async {
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = null;
+    await _wsSub?.cancel();
+    _wsSub = null;
+    await _wsClient?.dispose();
+    _wsClient = null;
     _engine?.removeListener(_relayEngineUpdates);
     _engine?.client.close();
 
+    final baseUri = Uri.parse(url);
     final stateFile = File('${FileManager.documentsDirectory}/$_stateFileName');
     final state = await WorkersSyncState.loadFromFile(stateFile);
     final client = WorkersSyncClient(
-      baseUrl: Uri.parse(url),
+      baseUrl: baseUri,
       deviceToken: token,
+    );
+
+    final wsClient = WorkersSyncWsClient(
+      baseUrl: baseUri,
+      deviceToken: token,
+      onReconnected: () {
+        // Catch up any changes missed while disconnected.
+        syncNow();
+      },
     );
 
     _serverUrl = url;
     _deviceToken = token;
+    _wsClient = wsClient;
     _engine = WorkersSyncEngine(
       client: client,
       state: state,
       stateFile: stateFile,
       local: _createFileManagerAdapter(),
+      onNotePushed: (noteId, version) {
+        wsClient.sendNoteUpdated(noteId: noteId, version: version);
+      },
     )..addListener(_relayEngineUpdates);
 
+    _wsSub = wsClient.events.listen((event) {
+      if (event.type == 'note_updated') {
+        syncNow();
+      }
+    });
+
+    // Connect WebSocket for instant push notifications and do an initial pull.
+    unawaited(wsClient.connect());
+    unawaited(syncNow());
+
     notifyListeners();
+  }
+
+  void _scheduleAutoSync() {
+    final engine = _engine;
+    if (engine == null || engine.pendingCount == 0) return;
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = Timer(_autoSyncDebounce, () {
+      syncNow();
+    });
   }
 
   void _relayEngineUpdates() => notifyListeners();
@@ -201,22 +253,25 @@ class WorkersSyncService extends ChangeNotifier {
       );
 
   /// Fire-and-forget hooks invoked from [FileManager].
+  /// Automatically debounces and triggers [syncNow] for near-instant sync.
   void onLocalWrite(String relativePath) {
     final engine = _engine;
     if (engine == null) return;
-    engine.enqueueLocalWrite(relativePath);
+    engine.enqueueLocalWrite(relativePath).then((_) => _scheduleAutoSync());
   }
 
   void onLocalMove(String fromPath, String toPath) {
     final engine = _engine;
     if (engine == null) return;
-    engine.enqueueLocalMove(fromPath, toPath);
+    engine
+        .enqueueLocalMove(fromPath, toPath)
+        .then((_) => _scheduleAutoSync());
   }
 
   void onLocalDelete(String relativePath) {
     final engine = _engine;
     if (engine == null) return;
-    engine.enqueueLocalDelete(relativePath);
+    engine.enqueueLocalDelete(relativePath).then((_) => _scheduleAutoSync());
   }
 
   Future<void> syncNow() async {
