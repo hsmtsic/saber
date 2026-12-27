@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/workers_sync/workers_sync_client.dart';
@@ -19,8 +21,79 @@ class WorkersSyncService extends ChangeNotifier {
   static const _serverUrlKey = 'workers_sync_server_url';
   static const _deviceTokenKey = 'workers_sync_device_token';
   static const _stateFileName = '.workers_sync_state.json';
+  static const _fallbackConfigFileName = '.workers_sync_config.json';
 
   final _storage = const FlutterSecureStorage();
+
+  File get _fallbackConfigFile =>
+      File('${FileManager.documentsDirectory}/$_fallbackConfigFileName');
+
+  bool _isMissingEntitlement(PlatformException e) =>
+      Platform.isMacOS &&
+      ((e.details?.toString().contains('-34018') ?? false) ||
+          (e.message?.contains('-34018') ?? false) ||
+          e.code.contains('-34018'));
+
+  Future<({String? url, String? token})> _readCredentials() async {
+    try {
+      final url = await _storage.read(key: _serverUrlKey);
+      final token = await _storage.read(key: _deviceTokenKey);
+      if (url != null && url.isNotEmpty && token != null && token.isNotEmpty) {
+        return (url: url, token: token);
+      }
+    } on PlatformException catch (e) {
+      if (!_isMissingEntitlement(e)) rethrow;
+      // Unsigned macOS builds lack keychain entitlements (-34018).
+    }
+
+    if (!Platform.isMacOS) return (url: null, token: null);
+
+    try {
+      if (await _fallbackConfigFile.exists()) {
+        final raw = await _fallbackConfigFile.readAsString();
+        final json = jsonDecode(raw) as Map<String, dynamic>;
+        return (
+          url: json['serverUrl'] as String?,
+          token: json['deviceToken'] as String?,
+        );
+      }
+    } catch (_) {
+      // Ignore corrupt fallback file
+    }
+    return (url: null, token: null);
+  }
+
+  Future<void> _writeCredentials(String url, String token) async {
+    try {
+      await _storage.write(key: _serverUrlKey, value: url);
+      await _storage.write(key: _deviceTokenKey, value: token);
+      if (await _fallbackConfigFile.exists()) {
+        await _fallbackConfigFile.delete();
+      }
+      return;
+    } on PlatformException catch (e) {
+      if (!_isMissingEntitlement(e)) rethrow;
+      // Fallback for unsigned macOS builds without keychain entitlements (-34018).
+      await _fallbackConfigFile.parent.create(recursive: true);
+      await _fallbackConfigFile.writeAsString(
+        jsonEncode({'serverUrl': url, 'deviceToken': token}),
+        flush: true,
+      );
+    }
+  }
+
+  Future<void> _deleteCredentials() async {
+    try {
+      await _storage.delete(key: _serverUrlKey);
+      await _storage.delete(key: _deviceTokenKey);
+    } on PlatformException catch (e) {
+      if (!_isMissingEntitlement(e)) rethrow;
+      // Ignore on unsigned macOS builds
+    }
+    if (await _fallbackConfigFile.exists()) {
+      await _fallbackConfigFile.delete();
+    }
+  }
 
   String? _serverUrl;
   String? _deviceToken;
@@ -37,8 +110,9 @@ class WorkersSyncService extends ChangeNotifier {
   String? get lastError => _engine?.lastError;
 
   Future<void> init() async {
-    final url = await _storage.read(key: _serverUrlKey);
-    final token = await _storage.read(key: _deviceTokenKey);
+    final creds = await _readCredentials();
+    final url = creds.url;
+    final token = creds.token;
     if (url != null && url.isNotEmpty && token != null && token.isNotEmpty) {
       await _activate(url, token);
     }
@@ -50,8 +124,7 @@ class WorkersSyncService extends ChangeNotifier {
   }) async {
     final trimmedUrl = serverUrl.trim();
     final trimmedToken = deviceToken.trim();
-    await _storage.write(key: _serverUrlKey, value: trimmedUrl);
-    await _storage.write(key: _deviceTokenKey, value: trimmedToken);
+    await _writeCredentials(trimmedUrl, trimmedToken);
     await _activate(trimmedUrl, trimmedToken);
   }
 
@@ -61,8 +134,7 @@ class WorkersSyncService extends ChangeNotifier {
     _engine = null;
     _serverUrl = null;
     _deviceToken = null;
-    await _storage.delete(key: _serverUrlKey);
-    await _storage.delete(key: _deviceTokenKey);
+    await _deleteCredentials();
     notifyListeners();
   }
 
