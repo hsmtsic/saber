@@ -243,7 +243,10 @@ class WorkersSyncEngine extends ChangeNotifier {
       await persistState();
     }
     state.lastSyncAtMs = DateTime.now().millisecondsSinceEpoch;
-    state.lastError = null;
+    // Preserve push errors if pending ops are still stuck in the queue.
+    if (state.queue.isEmpty) {
+      state.lastError = null;
+    }
   }
 
   Future<void> _applyRemoteChange(SyncChangeEntry change) async {
