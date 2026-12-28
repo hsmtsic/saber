@@ -102,6 +102,9 @@ class WorkersSyncService extends ChangeNotifier {
   WorkersSyncEngine? _engine;
   WorkersSyncWsClient? _wsClient;
   StreamSubscription<WorkersSyncEvent>? _wsSub;
+  final _remoteNoteUpdatedController = StreamController<String>.broadcast();
+  Stream<String> get remoteNoteUpdated => _remoteNoteUpdatedController.stream;
+
   Timer? _autoSyncTimer;
 
   static const _autoSyncDebounce = Duration(milliseconds: 500);
@@ -189,6 +192,7 @@ class WorkersSyncService extends ChangeNotifier {
       onNotePushed: (noteId, version) {
         wsClient.sendNoteUpdated(noteId: noteId, version: version);
       },
+      onRemoteNoteUpdated: _remoteNoteUpdatedController.add,
     )..addListener(_relayEngineUpdates);
 
     _wsSub = wsClient.events.listen((event) {

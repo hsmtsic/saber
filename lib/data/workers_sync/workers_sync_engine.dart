@@ -44,6 +44,7 @@ class WorkersSyncEngine extends ChangeNotifier {
     required this.stateFile,
     required this.local,
     this.onNotePushed,
+    this.onRemoteNoteUpdated,
   });
 
   static final log = Logger('WorkersSyncEngine');
@@ -53,6 +54,7 @@ class WorkersSyncEngine extends ChangeNotifier {
   final File stateFile;
   final WorkersSyncLocalAdapter local;
   final void Function(String noteId, int version)? onNotePushed;
+  final void Function(String path)? onRemoteNoteUpdated;
 
   bool _isSyncing = false;
   bool _syncRequestedAgain = false;
@@ -304,5 +306,6 @@ class WorkersSyncEngine extends ChangeNotifier {
       path: detail.note.path,
       version: detail.note.version,
     );
+    onRemoteNoteUpdated?.call(detail.note.path);
   }
 }

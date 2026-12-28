@@ -47,6 +47,7 @@ import 'package:saber/data/tools/pen.dart';
 import 'package:saber/data/tools/pencil.dart';
 import 'package:saber/data/tools/select.dart';
 import 'package:saber/data/tools/shape_pen.dart';
+import 'package:saber/data/workers_sync/workers_sync_service.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/home/whiteboard.dart';
 import 'package:sbn/change.dart';
@@ -163,6 +164,7 @@ class EditorState extends State<Editor> {
   ValueNotifier<SavingState> savingState = ValueNotifier(SavingState.saved);
   Timer? _delayedSaveTimer;
   Timer? _watchServerTimer;
+  StreamSubscription<String>? _workersSyncRemoteSub;
 
   // used to prevent accidentally drawing when pinch zooming
   var lastSeenPointerCount = 0;
@@ -183,11 +185,22 @@ class EditorState extends State<Editor> {
   @override
   void initState() {
     DynamicMaterialApp.addFullscreenListener(_setState);
+    _workersSyncRemoteSub = WorkersSyncService.instance.remoteNoteUpdated
+        .listen(_onRemoteNoteUpdated);
 
     _initAsync();
     _assignKeybindings();
 
     super.initState();
+  }
+
+  void _onRemoteNoteUpdated(String remotePath) {
+    if (!mounted) return;
+    if (coreInfo.filePath.isEmpty) return;
+    if (remotePath != coreInfo.filePath + Editor.extension) return;
+    if (savingState.value != SavingState.saved) return;
+    if (_delayedSaveTimer?.isActive ?? false) return;
+    unawaited(_loadCoreInfo(coreInfo.filePath));
   }
 
   void _initAsync() async {
@@ -2098,6 +2111,7 @@ class EditorState extends State<Editor> {
 
     _delayedSaveTimer?.cancel();
     _watchServerTimer?.cancel();
+    _workersSyncRemoteSub?.cancel();
     _lastSeenPointerCountTimer?.cancel();
 
     _removeKeybindings();
