@@ -528,6 +528,95 @@ async function lookupCrossrefMeta(doi: string): Promise<ResolvedPaperMeta | null
   }
 }
 
+function tokenizeEnglishWords(value: string): Set<string> {
+  const tokens = value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  return new Set(tokens);
+}
+
+/**
+ * Fallback bibliographic lookup via Crossref title search.
+ * Requires strong token overlap so unrelated papers are never adopted.
+ */
+async function lookupCrossrefByTitle(rawQuery: string): Promise<ResolvedPaperMeta | null> {
+  // Strip common `Author YYYY - Title` filename prefixes before querying.
+  const cleanedQuery = rawQuery
+    .replace(/\.pdf$/i, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/^[A-Za-z][^0-9]{0,30}\b(?:19|20)\d{2}\b\s*[-–—:]\s*/, '')
+    .trim();
+
+  const queryTokens = tokenizeEnglishWords(cleanedQuery);
+  if (queryTokens.size < 3) return null;
+
+  try {
+    const res = await fetch(
+      `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(cleanedQuery)}&rows=1`,
+      { headers: { 'User-Agent': 'saber-sync-server/1.0' } },
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      message?: {
+        items?: Array<{
+          DOI?: string;
+          title?: string[];
+          author?: Array<{ given?: string; family?: string; name?: string }>;
+          issued?: { 'date-parts'?: number[][] };
+          'container-title'?: string[];
+          URL?: string;
+          abstract?: string;
+        }>;
+      };
+    };
+    const item = json.message?.items?.[0];
+    const title = item?.title?.[0]?.replace(/\s+/g, ' ').trim() ?? '';
+    if (!item || !title) return null;
+
+    const titleTokens = tokenizeEnglishWords(title);
+    if (titleTokens.size === 0) return null;
+    let overlap = 0;
+    for (const tok of queryTokens) {
+      if (titleTokens.has(tok)) overlap++;
+    }
+    const queryCoverage = overlap / queryTokens.size;
+    const titleCoverage = overlap / titleTokens.size;
+    if (queryCoverage < 0.6 || titleCoverage < 0.6) return null;
+
+    const creators: ZoteroCreator[] = (item.author ?? []).map((a) => {
+      if (a.family || a.given) {
+        return {
+          creatorType: 'author',
+          firstName: a.given ?? '',
+          lastName: a.family ?? '',
+        };
+      }
+      return { creatorType: 'author', name: a.name ?? '' };
+    });
+
+    const dateParts = item.issued?.['date-parts']?.[0];
+    const date = dateParts ? dateParts.join('-') : '';
+    const venue = item['container-title']?.[0] ?? '';
+    const doi = item.DOI ?? '';
+    const abstractNote = (item.abstract ?? '').replace(/<[^>]+>/g, '').trim();
+
+    return {
+      itemType: 'journalArticle',
+      title,
+      creators,
+      date,
+      venue,
+      doi,
+      url: item.URL ?? (doi ? `https://doi.org/${doi}` : ''),
+      abstractNote,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * POST /zotero/items
  * Resolves metadata from arXiv / Crossref DOI (or fallback title/filename),
@@ -570,6 +659,11 @@ export async function handleCreateZoteroItem(
   const arxivId = extractArxivId(rawArxiv) ?? extractArxivId(filename) ?? extractArxivId(rawDoi);
   const doi = extractDoi(rawDoi) ?? extractDoi(filename);
 
+  const fallbackTitle =
+    rawTitle ||
+    filename.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim() ||
+    'Untitled Paper';
+
   let resolved: ResolvedPaperMeta | null = null;
   if (arxivId) {
     resolved = await lookupArxivMeta(arxivId);
@@ -577,11 +671,9 @@ export async function handleCreateZoteroItem(
   if (!resolved && doi) {
     resolved = await lookupCrossrefMeta(doi);
   }
-
-  const fallbackTitle =
-    rawTitle ||
-    filename.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim() ||
-    'Untitled Paper';
+  if (!resolved && fallbackTitle !== 'Untitled Paper') {
+    resolved = await lookupCrossrefByTitle(fallbackTitle);
+  }
 
   const meta: ResolvedPaperMeta = resolved ?? {
     itemType: 'document',

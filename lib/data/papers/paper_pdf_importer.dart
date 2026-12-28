@@ -81,7 +81,7 @@ Future<ExtractedPaperIdentifiers> extractPaperIdentifiers({
               rawTitle.isNotEmpty &&
               !looksBinaryOrGarbage &&
               !RegExp(
-                r'^Microsoft Word|^untitled|^doi',
+                r'^Microsoft Word|^untitled|^doi|\.(?:tiff?|png|jpe?g|gif|bmp|eps|ps|dvi|pdf|docx?)$',
                 caseSensitive: false,
               ).hasMatch(rawTitle)) {
             title = rawTitle;
