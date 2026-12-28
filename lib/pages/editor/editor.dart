@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bson/bson.dart';
 import 'package:collapsible/collapsible.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -48,6 +50,7 @@ import 'package:saber/data/tools/pencil.dart';
 import 'package:saber/data/tools/select.dart';
 import 'package:saber/data/tools/shape_pen.dart';
 import 'package:saber/data/workers_sync/workers_sync_service.dart';
+import 'package:saber/data/workers_sync/workers_sync_ws.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/home/whiteboard.dart';
 import 'package:sbn/change.dart';
@@ -165,6 +168,7 @@ class EditorState extends State<Editor> {
   Timer? _delayedSaveTimer;
   Timer? _watchServerTimer;
   StreamSubscription<String>? _workersSyncRemoteSub;
+  StreamSubscription<WorkersSyncEvent>? _workersSyncLiveStrokeSub;
 
   // used to prevent accidentally drawing when pinch zooming
   var lastSeenPointerCount = 0;
@@ -187,11 +191,91 @@ class EditorState extends State<Editor> {
     DynamicMaterialApp.addFullscreenListener(_setState);
     _workersSyncRemoteSub = WorkersSyncService.instance.remoteNoteUpdated
         .listen(_onRemoteNoteUpdated);
+    _workersSyncLiveStrokeSub = WorkersSyncService.instance.liveStrokeEvents
+        .listen(_onRemoteLiveStrokeEvent);
 
     _initAsync();
     _assignKeybindings();
 
     super.initState();
+  }
+
+  static Map<String, dynamic> _encodeStrokeForWs(Stroke stroke) {
+    final json = stroke.toJson();
+    final rawPoints = json['p'];
+    if (rawPoints is List) {
+      json['p'] = rawPoints
+          .map((pt) => pt is BsonBinary ? base64Encode(pt.byteList) : pt)
+          .toList(growable: false);
+    }
+    json.updateAll((_, v) => v is Int64 ? v.toInt() : v);
+    return json;
+  }
+
+  static Stroke _decodeStrokeFromWs(
+    Map<String, dynamic> raw, {
+    required int pageIndex,
+    required EditorPage page,
+  }) {
+    final copy = Map<String, dynamic>.from(raw);
+    final rawPoints = copy['p'];
+    if (rawPoints is List) {
+      copy['p'] = rawPoints
+          .map((pt) => pt is String ? BsonBinary.from(base64Decode(pt)) : pt)
+          .toList(growable: false);
+    }
+    return Stroke.fromJson(
+      copy,
+      fileVersion: EditorCoreInfo.sbnVersion,
+      pageIndex: pageIndex,
+      page: page,
+    );
+  }
+
+  void _onRemoteLiveStrokeEvent(WorkersSyncEvent event) {
+    if (!mounted || coreInfo.filePath.isEmpty) return;
+    final notePath = coreInfo.filePath + Editor.extension;
+    final currentNoteId = WorkersSyncService.instance.noteIdForPath(notePath);
+    if (currentNoteId == null || event.noteId != currentNoteId) return;
+
+    if (event.type == 'stroke_add') {
+      final rawStroke = event.payload['stroke'];
+      final pageIndex = (event.payload['pageIndex'] as num?)?.toInt();
+      if (rawStroke is! Map<String, dynamic> || pageIndex == null) return;
+      if (pageIndex < 0 || pageIndex >= coreInfo.pages.length) return;
+
+      final strokeId = rawStroke['id'];
+      final page = coreInfo.pages[pageIndex];
+      if (strokeId is String && page.strokes.any((s) => s.id == strokeId)) {
+        return;
+      }
+
+      try {
+        final stroke = _decodeStrokeFromWs(
+          rawStroke,
+          pageIndex: pageIndex,
+          page: page,
+        );
+        page.insertStroke(stroke);
+        page.redrawStrokes();
+        setState(() {});
+      } catch (e) {
+        log.warning('Failed to apply live stroke_add: $e');
+      }
+    } else if (event.type == 'stroke_delete') {
+      final strokeId = event.payload['strokeId'];
+      if (strokeId is! String || strokeId.isEmpty) return;
+      var changed = false;
+      for (final page in coreInfo.pages) {
+        final before = page.strokes.length;
+        page.strokes.removeWhere((s) => s.id == strokeId);
+        if (page.strokes.length != before) {
+          page.redrawStrokes();
+          changed = true;
+        }
+      }
+      if (changed) setState(() {});
+    }
   }
 
   void _onRemoteNoteUpdated(String remotePath) {
@@ -789,9 +873,17 @@ class EditorState extends State<Editor> {
           newStroke.convertToLine();
         }
 
+        newStroke.id ??= WorkersSyncService.instance.generateStrokeId();
         createPage(newStroke.pageIndex);
         page.insertStroke(newStroke);
         history.recordChange(HistoricAdd(strokes: [newStroke], images: []));
+        if (coreInfo.filePath.isNotEmpty) {
+          WorkersSyncService.instance.broadcastStrokeAdd(
+            notePath: coreInfo.filePath + Editor.extension,
+            pageIndex: newStroke.pageIndex,
+            strokeJson: _encodeStrokeForWs(newStroke),
+          );
+        }
       } else if (currentTool is Eraser) {
         final erased = (currentTool as Eraser).onDragEnd();
         if (stylusButtonWasPressed || stows.disableEraserAfterUse.value) {
@@ -801,6 +893,18 @@ class EditorState extends State<Editor> {
         }
         if (erased.isEmpty) return;
         history.recordChange(HistoricDelete(strokes: erased, images: []));
+        if (coreInfo.filePath.isNotEmpty) {
+          final notePath = coreInfo.filePath + Editor.extension;
+          for (final stroke in erased) {
+            final id = stroke.id;
+            if (id != null) {
+              WorkersSyncService.instance.broadcastStrokeDelete(
+                notePath: notePath,
+                strokeId: id,
+              );
+            }
+          }
+        }
       } else if (currentTool is Select) {
         if (moveOffset == .zero) return;
         final select = currentTool as Select;
@@ -2112,6 +2216,7 @@ class EditorState extends State<Editor> {
     _delayedSaveTimer?.cancel();
     _watchServerTimer?.cancel();
     _workersSyncRemoteSub?.cancel();
+    _workersSyncLiveStrokeSub?.cancel();
     _lastSeenPointerCountTimer?.cancel();
 
     _removeKeybindings();

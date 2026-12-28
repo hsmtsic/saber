@@ -105,6 +105,11 @@ class WorkersSyncService extends ChangeNotifier {
   final _remoteNoteUpdatedController = StreamController<String>.broadcast();
   Stream<String> get remoteNoteUpdated => _remoteNoteUpdatedController.stream;
 
+  final _liveStrokeController = StreamController<WorkersSyncEvent>.broadcast();
+  Stream<WorkersSyncEvent> get liveStrokeEvents => _liveStrokeController.stream;
+
+  static const _maxLiveStrokeBytes = 200 * 1024;
+
   Timer? _autoSyncTimer;
 
   static const _autoSyncDebounce = Duration(milliseconds: 500);
@@ -198,6 +203,8 @@ class WorkersSyncService extends ChangeNotifier {
     _wsSub = wsClient.events.listen((event) {
       if (event.type == 'note_updated') {
         syncNow();
+      } else if (event.type == 'stroke_add' || event.type == 'stroke_delete') {
+        _liveStrokeController.add(event);
       }
     });
 
@@ -276,6 +283,45 @@ class WorkersSyncService extends ChangeNotifier {
     final engine = _engine;
     if (engine == null) return;
     engine.enqueueLocalDelete(relativePath).then((_) => _scheduleAutoSync());
+  }
+
+  String generateStrokeId() => WorkersSyncState.generateUuidV4();
+
+  String? noteIdForPath(String relativePath) =>
+      _engine?.state.findByPath(relativePath)?.noteId;
+
+  /// Sends a single finished stroke over the hibernated WebSocket.
+  /// No-op when disconnected or oversized (normal autosave catches up later).
+  void broadcastStrokeAdd({
+    required String notePath,
+    required int pageIndex,
+    required Map<String, dynamic> strokeJson,
+  }) {
+    final ws = _wsClient;
+    if (ws == null || !ws.isConnected) return;
+    final noteId = noteIdForPath(notePath);
+    if (noteId == null) return;
+    if (utf8.encode(jsonEncode(strokeJson)).length > _maxLiveStrokeBytes) {
+      return;
+    }
+    ws.sendStrokeAdd(
+      noteId: noteId,
+      pageIndex: pageIndex,
+      strokeJson: strokeJson,
+    );
+  }
+
+  /// Sends a stroke deletion over the hibernated WebSocket.
+  /// No-op when disconnected (normal autosave catches up later).
+  void broadcastStrokeDelete({
+    required String notePath,
+    required String strokeId,
+  }) {
+    final ws = _wsClient;
+    if (ws == null || !ws.isConnected) return;
+    final noteId = noteIdForPath(notePath);
+    if (noteId == null) return;
+    ws.sendStrokeDelete(noteId: noteId, strokeId: strokeId);
   }
 
   Future<void> syncNow() async {
