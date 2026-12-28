@@ -82,6 +82,8 @@ export async function runNightlyArchive(env: Env): Promise<ArchiveSummary> {
     .bind(cutoffMs)
     .all<ArchivableNoteRow>();
 
+  let saberRootFolderId: string | undefined;
+
   for (const note of candidates) {
     try {
       const { results: assets } = await env.DB.prepare(
@@ -95,9 +97,14 @@ export async function runNightlyArchive(env: Env): Promise<ArchiveSummary> {
 
       if (assets.length === 0) continue;
 
+      saberRootFolderId ??= await findOrCreateFolder(
+        accessToken,
+        'SaberSync',
+        env.GOOGLE_DRIVE_FOLDER_ID,
+      );
       const folderId =
         note.drive_file_id ??
-        (await findOrCreateFolder(accessToken, note.note_id, env.GOOGLE_DRIVE_FOLDER_ID));
+        (await findOrCreateFolder(accessToken, note.note_id, saberRootFolderId));
 
       // Step 1: Upload and verify every asset before touching R2.
       for (const asset of assets) {
