@@ -21,22 +21,26 @@ class NoteSyncMapping {
     required this.path,
     this.lastSyncedVersion = 0,
     this.lastSyncedAtMs,
+    this.assetSha256 = const {},
   });
 
   final String noteId;
   final String path;
   final int lastSyncedVersion;
   final int? lastSyncedAtMs;
+  final Map<String, String> assetSha256;
 
   NoteSyncMapping copyWith({
     String? path,
     int? lastSyncedVersion,
     int? lastSyncedAtMs,
+    Map<String, String>? assetSha256,
   }) => NoteSyncMapping(
     noteId: noteId,
     path: path ?? this.path,
     lastSyncedVersion: lastSyncedVersion ?? this.lastSyncedVersion,
     lastSyncedAtMs: lastSyncedAtMs ?? this.lastSyncedAtMs,
+    assetSha256: assetSha256 ?? this.assetSha256,
   );
 
   Map<String, dynamic> toJson() => {
@@ -44,6 +48,7 @@ class NoteSyncMapping {
     'path': path,
     'lastSyncedVersion': lastSyncedVersion,
     if (lastSyncedAtMs != null) 'lastSyncedAtMs': lastSyncedAtMs,
+    if (assetSha256.isNotEmpty) 'assetSha256': assetSha256,
   };
 
   factory NoteSyncMapping.fromJson(Map<String, dynamic> json) =>
@@ -52,6 +57,11 @@ class NoteSyncMapping {
         path: json['path'] as String,
         lastSyncedVersion: (json['lastSyncedVersion'] as num?)?.toInt() ?? 0,
         lastSyncedAtMs: (json['lastSyncedAtMs'] as num?)?.toInt(),
+        assetSha256:
+            (json['assetSha256'] as Map<String, dynamic>?)?.map(
+              (k, v) => MapEntry(k, v.toString()),
+            ) ??
+            const {},
       );
 }
 
@@ -190,12 +200,15 @@ class WorkersSyncState {
     required String path,
     required int version,
     int? syncedAtMs,
+    Map<String, String>? assetSha256,
   }) {
+    final prevHashes = _mappings[noteId]?.assetSha256 ?? const {};
     _mappings[noteId] = NoteSyncMapping(
       noteId: noteId,
       path: path,
       lastSyncedVersion: version,
       lastSyncedAtMs: syncedAtMs ?? DateTime.now().millisecondsSinceEpoch,
+      assetSha256: assetSha256 ?? prevHashes,
     );
   }
 
@@ -298,6 +311,18 @@ class WorkersSyncState {
     return op;
   }
 
+  /// Updates an existing pending op in-place (used when resolving conflicts).
+  void updatePendingOp(PendingSyncOp updated) {
+    final idx = _queue.indexWhere((op) => op.opId == updated.opId);
+    if (idx != -1) {
+      _queue[idx] = updated;
+    }
+    final existing = _mappings[updated.noteId];
+    if (existing != null && existing.path != updated.path) {
+      _mappings[updated.noteId] = existing.copyWith(path: updated.path);
+    }
+  }
+
   /// Marks [opId] as successfully synced and updates note mapping + status.
   void markOpSynced({
     required String opId,
@@ -306,8 +331,10 @@ class WorkersSyncState {
     required int serverVersion,
     required bool isDeleted,
     int? nowMs,
+    Map<String, String>? assetSha256,
   }) {
     final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final prevHashes = _mappings[noteId]?.assetSha256 ?? const {};
     _queue.removeWhere((op) => op.opId == opId);
     if (isDeleted) {
       _mappings.remove(noteId);
@@ -317,6 +344,7 @@ class WorkersSyncState {
         path: path,
         lastSyncedVersion: serverVersion,
         lastSyncedAtMs: ts,
+        assetSha256: assetSha256 ?? prevHashes,
       );
     }
     lastSyncAtMs = ts;

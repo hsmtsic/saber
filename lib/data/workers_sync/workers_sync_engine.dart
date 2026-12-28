@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 import 'package:saber/data/workers_sync/workers_sync_client.dart';
@@ -156,9 +157,12 @@ class WorkersSyncEngine extends ChangeNotifier {
         }
       } on WorkersSyncConflictException catch (e) {
         log.warning('Sync conflict for ${op.noteId}: ${e.message}');
-        // Do NOT advance lastSyncedVersion here; otherwise pull would skip
-        // downloading the conflicting remote version before reconciliation.
-        state.recordOpFailure(opId: op.opId, error: 'conflict: ${e.message}');
+        final resolved = await _tryResolveAndRetryConflict(op, e);
+        if (!resolved) {
+          // Do NOT advance lastSyncedVersion here; otherwise pull would skip
+          // downloading the conflicting remote version before reconciliation.
+          state.recordOpFailure(opId: op.opId, error: 'conflict: ${e.message}');
+        }
       } on TimeoutException catch (e) {
         state.recordOpFailure(opId: op.opId, error: 'timeout: $e');
         break; // Stop draining on connectivity issue
@@ -172,7 +176,86 @@ class WorkersSyncEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> _pushUpsert(PendingSyncOp op) async {
+  static String _buildConflictPath(String path, String noteId) {
+    final shortId = noteId.length >= 6 ? noteId.substring(0, 6) : noteId;
+    if (path.endsWith('.sbn2')) {
+      final base = path.substring(0, path.length - '.sbn2'.length);
+      return '$base (conflict $shortId).sbn2';
+    }
+    return '$path (conflict $shortId)';
+  }
+
+  Future<bool> _tryResolveAndRetryConflict(
+    PendingSyncOp op,
+    WorkersSyncConflictException error,
+  ) async {
+    if (op.type == PendingSyncOpType.delete) return false;
+
+    try {
+      // Case 1: Path already used by another noteId -> rename local note to a
+      // conflict copy so neither note is lost and the queue can continue.
+      if (error.conflictNoteId != null && error.conflictNoteId != op.noteId) {
+        final conflictPath = _buildConflictPath(op.path, op.noteId);
+        log.info('Resolving path conflict: ${op.path} -> $conflictPath');
+        await local.moveFile(op.path, conflictPath);
+        final updated = op.copyWith(path: conflictPath);
+        state.updatePendingOp(updated);
+        if (updated.type == PendingSyncOpType.upsert) {
+          await _pushUpsert(updated);
+        } else {
+          await _pushRename(updated);
+        }
+        return true;
+      }
+
+      // Case 2: Version conflict for the same noteId -> fetch latest server
+      // version + asset hashes, rebase once, and retry (delta upload).
+      final serverDetail = await client.getNote(op.noteId);
+      if (serverDetail.note.isDeleted) {
+        log.warning('Note ${op.noteId} was deleted on server during conflict');
+        return false;
+      }
+      final serverAssetHashes = {
+        for (final asset in serverDetail.assets) asset.assetKey: asset.sha256,
+      };
+      var rebasedPath = op.path;
+      if (op.type == PendingSyncOpType.upsert &&
+          serverDetail.note.path != op.path) {
+        log.info(
+          'Aligning local path with remote rename: '
+          '${op.path} -> ${serverDetail.note.path}',
+        );
+        await local.moveFile(op.path, serverDetail.note.path);
+        rebasedPath = serverDetail.note.path;
+      }
+      final rebased = op.copyWith(
+        path: rebasedPath,
+        baseVersion: serverDetail.note.version,
+      );
+      state.updatePendingOp(rebased);
+      if (rebased.type == PendingSyncOpType.upsert) {
+        await _pushUpsert(rebased, knownAssetHashes: serverAssetHashes);
+      } else {
+        await _pushRename(rebased);
+      }
+      return true;
+    } on WorkersSyncConflictException catch (e) {
+      log.warning('Conflict retry failed for ${op.noteId}: ${e.message}');
+      return false;
+    } on TimeoutException {
+      rethrow;
+    } on SocketException {
+      rethrow;
+    } catch (e) {
+      log.warning('Failed to auto-resolve conflict for ${op.noteId}: $e');
+      return false;
+    }
+  }
+
+  Future<void> _pushUpsert(
+    PendingSyncOp op, {
+    Map<String, String>? knownAssetHashes,
+  }) async {
     // 1. Ensure note metadata exists on the server before uploading assets.
     final meta = await client.putNote(
       noteId: op.noteId,
@@ -181,16 +264,28 @@ class WorkersSyncEngine extends ChangeNotifier {
       deletedStrokeIds: op.deletedStrokeIds,
     );
 
-    // 2. Upload all local assets (`main`, `p`, `0`, `1`, ...).
+    // 2. Upload only local assets (`main`, `p`, `0`, `1`, ...) whose SHA-256
+    // differs from the last known synced hash.
+    final baseHashes =
+        knownAssetHashes ??
+        state.findByNoteId(op.noteId)?.assetSha256 ??
+        const <String, String>{};
+    final updatedHashes = <String, String>{};
     final assetKeys = await local.listAssetKeys(op.path);
     for (final key in assetKeys) {
       final bytes = await local.readBytes(op.path, key);
       if (bytes == null || bytes.isEmpty) continue;
+      final hash = sha256.convert(bytes).toString();
+      if (baseHashes[key] == hash) {
+        updatedHashes[key] = hash;
+        continue;
+      }
       await client.putAsset(
         noteId: op.noteId,
         assetKey: key,
         bytes: bytes,
       );
+      updatedHashes[key] = hash;
     }
 
     state.markOpSynced(
@@ -199,6 +294,7 @@ class WorkersSyncEngine extends ChangeNotifier {
       path: meta.path,
       serverVersion: meta.version,
       isDeleted: meta.isDeleted,
+      assetSha256: updatedHashes,
     );
     onNotePushed?.call(meta.noteId, meta.version);
   }
@@ -284,6 +380,7 @@ class WorkersSyncEngine extends ChangeNotifier {
     }
 
     final detail = await client.getNote(change.noteId);
+    final downloadedHashes = <String, String>{};
     for (final asset in detail.assets) {
       try {
         final downloaded = await client.getAsset(
@@ -291,6 +388,8 @@ class WorkersSyncEngine extends ChangeNotifier {
           assetKey: asset.assetKey,
         );
         await local.writeBytes(change.path, asset.assetKey, downloaded.bytes);
+        downloadedHashes[asset.assetKey] =
+            downloaded.sha256 ?? asset.sha256;
       } on WorkersSyncException catch (e) {
         if (e.statusCode == 404) {
           // Archived to Drive (Phase 3 will fetch on demand)
@@ -305,6 +404,7 @@ class WorkersSyncEngine extends ChangeNotifier {
       noteId: detail.note.noteId,
       path: detail.note.path,
       version: detail.note.version,
+      assetSha256: downloadedHashes,
     );
     onRemoteNoteUpdated?.call(detail.note.path);
   }
