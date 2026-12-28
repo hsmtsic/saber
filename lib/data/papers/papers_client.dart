@@ -115,6 +115,36 @@ class PapersClient {
     return file;
   }
 
+  /// Resolves metadata via arXiv / Crossref DOI (or fallback filename/title),
+  /// creates the item in Zotero, and links it to [noteId] when provided.
+  Future<PaperItem> createItem({
+    required String filename,
+    String? arxivId,
+    String? doi,
+    String? title,
+    String? noteId,
+    String? collection,
+  }) async {
+    final res = await _http
+        .post(
+          _uri('/zotero/items'),
+          headers: _headers(extra: {'Content-Type': 'application/json'}),
+          body: jsonEncode({
+            'filename': filename,
+            if (arxivId != null && arxivId.isNotEmpty) 'arxivId': arxivId,
+            if (doi != null && doi.isNotEmpty) 'doi': doi,
+            if (title != null && title.isNotEmpty) 'title': title,
+            if (noteId != null && noteId.isNotEmpty) 'noteId': noteId,
+            if (collection != null && collection.isNotEmpty)
+              'collection': collection,
+          }),
+        )
+        .timeout(_requestTimeout);
+    if (res.statusCode != 200 && res.statusCode != 201) _throwForStatus(res);
+    final json = jsonDecode(res.body) as Map<String, dynamic>;
+    return PaperItem.fromJson(json['item'] as Map<String, dynamic>);
+  }
+
   Future<({String zoteroKey, String? noteId, PaperStatus status, int updatedAt})>
   updateLink({
     required String zoteroKey,

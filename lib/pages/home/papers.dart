@@ -339,6 +339,8 @@ class _PapersPageState extends State<PapersPage> {
 
     var succeeded = 0;
     var failed = 0;
+    var zoteroFailed = 0;
+    final client = _client;
     try {
       await FileManager.createFolder('/Papers');
       for (var i = 0; i < validFiles.length; i++) {
@@ -347,16 +349,57 @@ class _PapersPageState extends State<PapersPage> {
         if (mounted) {
           setState(() {
             _importStatusText =
-                '取り込み中... (${i + 1} / ${validFiles.length})\n$nameWithoutExt';
+                'メタデータ取得・取り込み中... (${i + 1} / ${validFiles.length})\n$nameWithoutExt';
           });
         }
         try {
-          final notePath = _buildUniquePathForName(nameWithoutExt);
+          var targetName = nameWithoutExt;
+          PaperItem? createdItem;
+
+          if (client != null) {
+            final ids = await extractPaperIdentifiers(
+              pdfPath: file.path!,
+              filename: file.name,
+            );
+            try {
+              createdItem = await client.createItem(
+                filename: file.name,
+                arxivId: ids.arxivId,
+                doi: ids.doi,
+                title: ids.title,
+                collection: _selectedCollection,
+              );
+              final yearPrefix = createdItem.year.isNotEmpty
+                  ? '${createdItem.year}_'
+                  : '';
+              targetName = '$yearPrefix${createdItem.title}';
+            } catch (_) {
+              // If Zotero registration fails, still import locally.
+              zoteroFailed++;
+            }
+          }
+
+          final notePath = _buildUniquePathForName(targetName);
           final ok = await importPdfFileToSaberNote(
             pdfPath: file.path!,
             notePath: notePath,
           );
           if (ok) {
+            if (client != null && createdItem != null) {
+              final noteId = await WorkersSyncService.instance
+                  .ensureNoteIdForPath('$notePath${Editor.extension}');
+              if (noteId != null) {
+                try {
+                  await client.updateLink(
+                    zoteroKey: createdItem.key,
+                    noteId: noteId,
+                    includeNoteId: true,
+                  );
+                } catch (_) {
+                  // Link can be updated on next sync.
+                }
+              }
+            }
             succeeded++;
           } else {
             failed++;
@@ -371,10 +414,16 @@ class _PapersPageState extends State<PapersPage> {
           _busyImporting = false;
           _importStatusText = 'PDF を取り込み中...';
         });
+        final zoteroNote = zoteroFailed > 0
+            ? '（うち $zoteroFailed 件は Zotero 登録失敗）'
+            : '';
         final msg = failed == 0
-            ? '$succeeded 件の PDF を /Papers/ に取り込みました'
-            : '$succeeded 件成功 / $failed 件失敗しました';
+            ? '$succeeded 件の論文を /Papers/ に取り込みました$zoteroNote'
+            : '$succeeded 件成功 / $failed 件失敗しました$zoteroNote';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        if (succeeded > 0 && client != null) {
+          unawaited(_loadItems());
+        }
       }
     }
   }

@@ -9,6 +9,7 @@ import {
   handlePutNote,
 } from './routes/notes';
 import {
+  handleCreateZoteroItem,
   handleGetZoteroPdf,
   handleListZoteroCollections,
   handleListZoteroItems,
@@ -90,6 +91,10 @@ export default {
 
     if (method === 'GET' && pathname === '/zotero/items') {
       return handleListZoteroItems(url, env);
+    }
+
+    if (method === 'POST' && pathname === '/zotero/items') {
+      return handleCreateZoteroItem(request, env);
     }
 
     const zoteroPdfMatch = pathname.match(ZOTERO_PDF_ROUTE_RE);

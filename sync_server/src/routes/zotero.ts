@@ -328,6 +328,296 @@ export async function handleGetZoteroPdf(zoteroKey: string, env: Env): Promise<R
   });
 }
 
+function extractArxivId(input?: string): string | null {
+  if (!input) return null;
+  const match = input.match(/\b(\d{4}\.\d{4,5})(?:v\d+)?\b/);
+  return match ? match[1] : null;
+}
+
+function extractDoi(input?: string): string | null {
+  if (!input) return null;
+  const match = input.match(/\b(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)\b/);
+  return match ? match[1].replace(/[.,;)]+$/, '') : null;
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+interface ResolvedPaperMeta {
+  itemType: string;
+  title: string;
+  creators: ZoteroCreator[];
+  date: string;
+  venue: string;
+  doi: string;
+  url: string;
+  abstractNote: string;
+}
+
+async function lookupArxivMeta(arxivId: string): Promise<ResolvedPaperMeta | null> {
+  try {
+    const res = await fetch(
+      `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(arxivId)}`,
+    );
+    if (!res.ok) return null;
+    const xml = await res.text();
+    const entryMatch = xml.match(/<entry>([\s\S]*?)<\/entry>/);
+    if (!entryMatch) return null;
+    const entry = entryMatch[1];
+
+    const titleMatch = entry.match(/<title>([\s\S]*?)<\/title>/);
+    const title = titleMatch
+      ? decodeXmlEntities(titleMatch[1]).replace(/\s+/g, ' ').trim()
+      : '';
+    if (!title || title.toLowerCase() === 'error') return null;
+
+    const publishedMatch = entry.match(/<published>(\d{4}-\d{2}-\d{2})/);
+    const date = publishedMatch ? publishedMatch[1] : '';
+
+    const summaryMatch = entry.match(/<summary>([\s\S]*?)<\/summary>/);
+    const abstractNote = summaryMatch
+      ? decodeXmlEntities(summaryMatch[1]).replace(/\s+/g, ' ').trim()
+      : '';
+
+    const creators: ZoteroCreator[] = [];
+    for (const m of entry.matchAll(/<author>\s*<name>([\s\S]*?)<\/name>/g)) {
+      const fullName = decodeXmlEntities(m[1]).trim();
+      const parts = fullName.split(/\s+/);
+      if (parts.length >= 2) {
+        creators.push({
+          creatorType: 'author',
+          firstName: parts.slice(0, -1).join(' '),
+          lastName: parts[parts.length - 1],
+        });
+      } else if (fullName) {
+        creators.push({ creatorType: 'author', name: fullName });
+      }
+    }
+
+    return {
+      itemType: 'preprint',
+      title,
+      creators,
+      date,
+      venue: 'arXiv',
+      doi: `10.48550/arXiv.${arxivId}`,
+      url: `https://arxiv.org/abs/${arxivId}`,
+      abstractNote,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function lookupCrossrefMeta(doi: string): Promise<ResolvedPaperMeta | null> {
+  try {
+    const res = await fetch(
+      `https://api.crossref.org/works/${encodeURIComponent(doi)}`,
+      { headers: { 'User-Agent': 'saber-sync-server/1.0' } },
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      message?: {
+        title?: string[];
+        author?: Array<{ given?: string; family?: string; name?: string }>;
+        issued?: { 'date-parts'?: number[][] };
+        'container-title'?: string[];
+        URL?: string;
+        abstract?: string;
+      };
+    };
+    const msg = json.message;
+    const title = msg?.title?.[0]?.replace(/\s+/g, ' ').trim() ?? '';
+    if (!title) return null;
+
+    const creators: ZoteroCreator[] = (msg?.author ?? []).map((a) => {
+      if (a.family || a.given) {
+        return {
+          creatorType: 'author',
+          firstName: a.given ?? '',
+          lastName: a.family ?? '',
+        };
+      }
+      return { creatorType: 'author', name: a.name ?? '' };
+    });
+
+    const dateParts = msg?.issued?.['date-parts']?.[0];
+    const date = dateParts ? dateParts.join('-') : '';
+    const venue = msg?.['container-title']?.[0] ?? '';
+    const abstractNote = (msg?.abstract ?? '').replace(/<[^>]+>/g, '').trim();
+
+    return {
+      itemType: 'journalArticle',
+      title,
+      creators,
+      date,
+      venue,
+      doi,
+      url: msg?.URL ?? `https://doi.org/${doi}`,
+      abstractNote,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * POST /zotero/items
+ * Resolves metadata from arXiv / Crossref DOI (or fallback title/filename),
+ * creates the item in Zotero, and optionally links it in D1 `zotero_links`.
+ */
+export async function handleCreateZoteroItem(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const cfg = getZoteroConfig(env);
+  if (cfg instanceof Response) return cfg;
+
+  let body: {
+    filename?: unknown;
+    arxivId?: unknown;
+    doi?: unknown;
+    title?: unknown;
+    noteId?: unknown;
+    collection?: unknown;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+
+  const filename = typeof body.filename === 'string' ? body.filename.trim() : '';
+  const rawArxiv = typeof body.arxivId === 'string' ? body.arxivId.trim() : '';
+  const rawDoi = typeof body.doi === 'string' ? body.doi.trim() : '';
+  const rawTitle = typeof body.title === 'string' ? body.title.trim() : '';
+  const noteId =
+    typeof body.noteId === 'string' && body.noteId.trim().length > 0
+      ? body.noteId.trim()
+      : null;
+  const collection =
+    typeof body.collection === 'string' && body.collection.trim().length > 0
+      ? body.collection.trim()
+      : null;
+
+  const arxivId = extractArxivId(rawArxiv) ?? extractArxivId(filename) ?? extractArxivId(rawDoi);
+  const doi = extractDoi(rawDoi) ?? extractDoi(filename);
+
+  let resolved: ResolvedPaperMeta | null = null;
+  if (arxivId) {
+    resolved = await lookupArxivMeta(arxivId);
+  }
+  if (!resolved && doi) {
+    resolved = await lookupCrossrefMeta(doi);
+  }
+
+  const fallbackTitle =
+    rawTitle ||
+    filename.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim() ||
+    'Untitled Paper';
+
+  const meta: ResolvedPaperMeta = resolved ?? {
+    itemType: 'document',
+    title: fallbackTitle,
+    creators: [],
+    date: '',
+    venue: '',
+    doi: doi ?? '',
+    url: '',
+    abstractNote: '',
+  };
+
+  const zoteroPayload: Record<string, unknown> = {
+    itemType: meta.itemType,
+    title: meta.title,
+    creators: meta.creators,
+    date: meta.date,
+    abstractNote: meta.abstractNote,
+    url: meta.url,
+    collections: collection ? [collection] : [],
+  };
+  if (meta.itemType === 'preprint') {
+    zoteroPayload.repository = meta.venue;
+    if (meta.doi) zoteroPayload.DOI = meta.doi;
+    if (arxivId) zoteroPayload.archiveID = `arXiv:${arxivId}`;
+  } else if (meta.itemType === 'journalArticle') {
+    if (meta.venue) zoteroPayload.publicationTitle = meta.venue;
+    if (meta.doi) zoteroPayload.DOI = meta.doi;
+  }
+
+  const createRes = await fetch(
+    `${ZOTERO_API_BASE}/users/${encodeURIComponent(cfg.userId)}/items`,
+    {
+      method: 'POST',
+      headers: {
+        ...zoteroHeaders(cfg.apiKey),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([zoteroPayload]),
+    },
+  );
+  if (!createRes.ok) {
+    const errText = await createRes.text().catch(() => '');
+    return Response.json(
+      {
+        error: `Zotero item creation failed (${createRes.status})${errText ? `: ${errText.slice(0, 200)}` : ''}`,
+      },
+      { status: createRes.status === 403 ? 403 : 502 },
+    );
+  }
+
+  const createJson = (await createRes.json()) as {
+    successful?: Record<string, ZoteroRawItem>;
+  };
+  const created = createJson.successful?.['0'];
+  if (!created?.key) {
+    return Response.json(
+      { error: 'Zotero did not return a created item key' },
+      { status: 502 },
+    );
+  }
+
+  const now = Date.now();
+  if (env.DB) {
+    await env.DB.prepare(
+      `INSERT INTO zotero_links (zotero_key, note_id, status, updated_at)
+       VALUES (?, ?, 'unread', ?)
+       ON CONFLICT(zotero_key) DO UPDATE SET
+         note_id = COALESCE(excluded.note_id, zotero_links.note_id),
+         updated_at = excluded.updated_at`,
+    )
+      .bind(created.key, noteId, now)
+      .run();
+  }
+
+  return Response.json(
+    {
+      item: {
+        key: created.key,
+        itemType: meta.itemType,
+        title: meta.title,
+        authors: formatCreators(meta.creators),
+        year: extractYear(meta.date),
+        venue: meta.venue,
+        doi: meta.doi || null,
+        url: meta.url || null,
+        tags: [],
+        collections: collection ? [collection] : [],
+        noteId,
+        status: 'unread',
+        updatedAt: now,
+      },
+    },
+    { status: 201 },
+  );
+}
+
 /**
  * PUT /zotero/links/:key
  * Body: { noteId?: string | null, status?: 'unread' | 'reading' | 'done' }
