@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/papers/paper_models.dart';
+import 'package:saber/data/papers/paper_pdf_importer.dart';
 import 'package:saber/data/papers/papers_client.dart';
 import 'package:saber/data/workers_sync/workers_sync_service.dart';
 import 'package:saber/pages/editor/editor.dart';
@@ -34,6 +36,7 @@ class _PapersPageState extends State<PapersPage> {
   PaperStatus? _selectedStatus;
   bool _loading = true;
   bool _busyImporting = false;
+  String _importStatusText = 'PDF を取り込み中...';
   String? _error;
 
   @override
@@ -307,6 +310,75 @@ class _PapersPageState extends State<PapersPage> {
     }
   }
 
+  String _buildUniquePathForName(String rawName) {
+    final baseName = _sanitizeFileName(rawName);
+    final candidate = '/Papers/$baseName';
+    if (!FileManager.doesFileExist('$candidate${Editor.extension}')) {
+      return candidate;
+    }
+    var i = 2;
+    while (FileManager.doesFileExist('$candidate ($i)${Editor.extension}')) {
+      i++;
+    }
+    return '$candidate ($i)';
+  }
+
+  Future<void> _bulkImportLocalPdfs() async {
+    if (_busyImporting) return;
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['pdf'],
+    );
+    final validFiles = files.where((f) => f.path != null).toList();
+    if (validFiles.isEmpty) return;
+
+    setState(() {
+      _busyImporting = true;
+      _importStatusText = 'PDF をまとめて取り込み中... (0 / ${validFiles.length})';
+    });
+
+    var succeeded = 0;
+    var failed = 0;
+    try {
+      await FileManager.createFolder('/Papers');
+      for (var i = 0; i < validFiles.length; i++) {
+        final file = validFiles[i];
+        final nameWithoutExt = p.basenameWithoutExtension(file.name);
+        if (mounted) {
+          setState(() {
+            _importStatusText =
+                '取り込み中... (${i + 1} / ${validFiles.length})\n$nameWithoutExt';
+          });
+        }
+        try {
+          final notePath = _buildUniquePathForName(nameWithoutExt);
+          final ok = await importPdfFileToSaberNote(
+            pdfPath: file.path!,
+            notePath: notePath,
+          );
+          if (ok) {
+            succeeded++;
+          } else {
+            failed++;
+          }
+        } catch (_) {
+          failed++;
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busyImporting = false;
+          _importStatusText = 'PDF を取り込み中...';
+        });
+        final msg = failed == 0
+            ? '$succeeded 件の PDF を /Papers/ に取り込みました'
+            : '$succeeded 件成功 / $failed 件失敗しました';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    }
+  }
+
   Future<String?> _promptPickLocalPdf(PaperItem item) async {
     final shouldPick = await showDialog<bool>(
       context: context,
@@ -352,6 +424,11 @@ class _PapersPageState extends State<PapersPage> {
           _totalResults > 0 ? 'Papers ($_totalResults)' : 'Papers (Zotero)',
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.upload_file),
+            tooltip: 'PDF をまとめて取り込む',
+            onPressed: _busyImporting ? null : _bulkImportLocalPdfs,
+          ),
           if (_client != null)
             IconButton(
               icon: const Icon(Icons.refresh),
@@ -568,16 +645,16 @@ class _PapersPageState extends State<PapersPage> {
                 if (_busyImporting)
                   ColoredBox(
                     color: scheme.scrim.withValues(alpha: 0.3),
-                    child: const Center(
+                    child: Center(
                       child: Card(
                         child: Padding(
-                          padding: EdgeInsets.all(20),
+                          padding: const EdgeInsets.all(20),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              CircularProgressIndicator(),
-                              SizedBox(width: 16),
-                              Text('PDF を取り込み中...'),
+                              const CircularProgressIndicator(),
+                              const SizedBox(width: 16),
+                              Flexible(child: Text(_importStatusText)),
                             ],
                           ),
                         ),
