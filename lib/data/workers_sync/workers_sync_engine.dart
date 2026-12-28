@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
+import 'package:saber/data/workers_sync/stroke_merge.dart';
 import 'package:saber/data/workers_sync/workers_sync_client.dart';
 import 'package:saber/data/workers_sync/workers_sync_models.dart';
 import 'package:saber/data/workers_sync/workers_sync_state.dart';
@@ -234,6 +235,7 @@ class WorkersSyncEngine extends ChangeNotifier {
       );
       state.updatePendingOp(rebased);
       if (rebased.type == PendingSyncOpType.upsert) {
+        await _mergeRemoteMainIntoLocal(rebased, serverDetail);
         await _pushUpsert(rebased, knownAssetHashes: serverAssetHashes);
       } else {
         await _pushRename(rebased);
@@ -250,6 +252,35 @@ class WorkersSyncEngine extends ChangeNotifier {
       log.warning('Failed to auto-resolve conflict for ${op.noteId}: $e');
       return false;
     }
+  }
+
+  Future<void> _mergeRemoteMainIntoLocal(
+    PendingSyncOp op,
+    SyncNoteDetail serverDetail,
+  ) async {
+    final localMain = await local.readBytes(op.path, 'main');
+    if (localMain == null || localMain.isEmpty) return;
+    if (!serverDetail.assets.any((a) => a.assetKey == 'main')) return;
+
+    DownloadedAsset remoteMain;
+    try {
+      remoteMain = await client.getAsset(noteId: op.noteId, assetKey: 'main');
+    } on WorkersSyncException catch (e) {
+      if (e.statusCode == 404) return;
+      rethrow;
+    }
+
+    final tombstoneIds = <String>{
+      ...serverDetail.tombstones.map((t) => t.strokeId),
+      ...op.deletedStrokeIds,
+    };
+    final mergedBytes = mergeSbn2MainBytes(
+      localBytes: localMain,
+      remoteBytes: remoteMain.bytes,
+      tombstoneIds: tombstoneIds,
+    );
+    await local.writeBytes(op.path, 'main', mergedBytes);
+    onRemoteNoteUpdated?.call(op.path);
   }
 
   Future<void> _pushUpsert(
