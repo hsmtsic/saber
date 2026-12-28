@@ -76,6 +76,26 @@ export default {
       return handleListNotes(url, env);
     }
 
+    if (method === 'POST' && pathname === '/admin/archive') {
+      const rawMaxAge = url.searchParams.get('maxAgeHours');
+      const parsedMaxAge = rawMaxAge !== null ? Number(rawMaxAge) : undefined;
+      if (
+        parsedMaxAge !== undefined &&
+        (!Number.isFinite(parsedMaxAge) || parsedMaxAge < 0)
+      ) {
+        return Response.json(
+          { error: 'Invalid maxAgeHours query parameter' },
+          { status: 400 },
+        );
+      }
+      const summary = await runNightlyArchive(env, {
+        archiveAfterHoursOverride: parsedMaxAge,
+      });
+      return Response.json(summary, {
+        status: summary.failures.length > 0 ? 500 : 200,
+      });
+    }
+
     const assetMatch = pathname.match(ASSET_ROUTE_RE);
     if (assetMatch) {
       const noteId = safeDecodeURIComponent(assetMatch[1]);

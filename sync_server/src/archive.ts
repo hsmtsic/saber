@@ -40,7 +40,10 @@ const DEFAULT_ARCHIVE_AFTER_HOURS = 48;
  * 3. Marks the note `r2_and_drive` only after ALL assets pass verification.
  * 4. Deletes assets from R2 only after verification succeeds.
  */
-export async function runNightlyArchive(env: Env): Promise<ArchiveSummary> {
+export async function runNightlyArchive(
+  env: Env,
+  options?: { archiveAfterHoursOverride?: number },
+): Promise<ArchiveSummary> {
   const summary: ArchiveSummary = {
     skipped: false,
     archivedNotes: 0,
@@ -55,9 +58,13 @@ export async function runNightlyArchive(env: Env): Promise<ArchiveSummary> {
 
   const parsedHours = Number(env.ARCHIVE_AFTER_HOURS ?? DEFAULT_ARCHIVE_AFTER_HOURS);
   const archiveAfterHours =
-    Number.isFinite(parsedHours) && parsedHours >= 0
-      ? parsedHours
-      : DEFAULT_ARCHIVE_AFTER_HOURS;
+    options?.archiveAfterHoursOverride !== undefined &&
+    Number.isFinite(options.archiveAfterHoursOverride) &&
+    options.archiveAfterHoursOverride >= 0
+      ? options.archiveAfterHoursOverride
+      : Number.isFinite(parsedHours) && parsedHours >= 0
+        ? parsedHours
+        : DEFAULT_ARCHIVE_AFTER_HOURS;
   const cutoffMs = Date.now() - archiveAfterHours * 60 * 60 * 1000;
 
   let accessToken: string;
