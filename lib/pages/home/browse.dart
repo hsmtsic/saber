@@ -22,6 +22,7 @@ import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/data/routes.dart';
 import 'package:saber/i18n/strings.g.dart';
+import 'package:saber/pages/home/papers.dart';
 
 class BrowsePage extends StatefulHookWidget {
   const new({super.key, String? path}) : initialPath = path;
@@ -144,10 +145,19 @@ class _BrowsePageState extends State<BrowsePage> {
                 bottom: 8, // less than other pages for path components
               ),
             ),
-            actions: const [
-              BrowseSortButton(),
-              HomeLayoutButton(),
-              SyncingButton(),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.menu_book_outlined),
+                tooltip: 'Papers (Zotero)',
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const PapersPage()),
+                  );
+                },
+              ),
+              const BrowseSortButton(),
+              const HomeLayoutButton(),
+              const SyncingButton(),
             ],
           ),
           SliverToBoxAdapter(

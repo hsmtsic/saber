@@ -14,6 +14,10 @@ export interface Env {
 
   // Optional archive age threshold in hours (default: 48)
   ARCHIVE_AFTER_HOURS?: string;
+
+  // Phase 4: Zotero Web API v3 (set via `wrangler secret put`)
+  ZOTERO_USER_ID?: string;
+  ZOTERO_API_KEY?: string;
 }
 
 export interface AuthenticatedDevice {

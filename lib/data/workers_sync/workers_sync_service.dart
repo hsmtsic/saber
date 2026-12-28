@@ -115,6 +115,7 @@ class WorkersSyncService extends ChangeNotifier {
   static const _autoSyncDebounce = Duration(milliseconds: 500);
 
   String? get serverUrl => _serverUrl;
+  String? get deviceToken => _deviceToken;
   bool get hasToken => _deviceToken != null && _deviceToken!.isNotEmpty;
   bool get isConfigured => _engine != null;
   WorkersSyncEngine? get engine => _engine;
@@ -289,6 +290,18 @@ class WorkersSyncService extends ChangeNotifier {
 
   String? noteIdForPath(String relativePath) =>
       _engine?.state.findByPath(relativePath)?.noteId;
+
+  String? pathForNoteId(String noteId) =>
+      _engine?.state.findByNoteId(noteId)?.path;
+
+  /// Ensures a stable UUIDv4 mapping exists for [relativePath] (with `.sbn2`).
+  Future<String?> ensureNoteIdForPath(String relativePath) async {
+    final engine = _engine;
+    if (engine == null) return null;
+    final mapping = engine.state.getOrCreateMapping(relativePath);
+    await engine.persistState();
+    return mapping.noteId;
+  }
 
   /// Sends a single finished stroke over the hibernated WebSocket.
   /// No-op when disconnected or oversized (normal autosave catches up later).

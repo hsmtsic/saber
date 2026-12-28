@@ -8,12 +8,20 @@ import {
   handleListNotes,
   handlePutNote,
 } from './routes/notes';
+import {
+  handleGetZoteroPdf,
+  handleListZoteroCollections,
+  handleListZoteroItems,
+  handlePutZoteroLink,
+} from './routes/zotero';
 import type { Env } from './types';
 
 export { SyncHub } from './sync_hub';
 
 const NOTE_ROUTE_RE = /^\/notes\/([^/]+)$/;
 const ASSET_ROUTE_RE = /^\/notes\/([^/]+)\/assets\/([^/]+)$/;
+const ZOTERO_PDF_ROUTE_RE = /^\/zotero\/items\/([^/]+)\/pdf$/;
+const ZOTERO_LINK_ROUTE_RE = /^\/zotero\/links\/([^/]+)$/;
 
 function safeDecodeURIComponent(value: string): string | null {
   try {
@@ -74,6 +82,38 @@ export default {
 
     if (method === 'GET' && pathname === '/notes') {
       return handleListNotes(url, env);
+    }
+
+    if (method === 'GET' && pathname === '/zotero/collections') {
+      return handleListZoteroCollections(env);
+    }
+
+    if (method === 'GET' && pathname === '/zotero/items') {
+      return handleListZoteroItems(url, env);
+    }
+
+    const zoteroPdfMatch = pathname.match(ZOTERO_PDF_ROUTE_RE);
+    if (zoteroPdfMatch) {
+      const zoteroKey = safeDecodeURIComponent(zoteroPdfMatch[1]);
+      if (zoteroKey === null) {
+        return Response.json({ error: 'Invalid URL encoding' }, { status: 400 });
+      }
+      if (method === 'GET') {
+        return handleGetZoteroPdf(zoteroKey, env);
+      }
+      return Response.json({ error: 'Method Not Allowed' }, { status: 405 });
+    }
+
+    const zoteroLinkMatch = pathname.match(ZOTERO_LINK_ROUTE_RE);
+    if (zoteroLinkMatch) {
+      const zoteroKey = safeDecodeURIComponent(zoteroLinkMatch[1]);
+      if (zoteroKey === null) {
+        return Response.json({ error: 'Invalid URL encoding' }, { status: 400 });
+      }
+      if (method === 'PUT') {
+        return handlePutZoteroLink(zoteroKey, request, env);
+      }
+      return Response.json({ error: 'Method Not Allowed' }, { status: 405 });
     }
 
     if (method === 'POST' && pathname === '/admin/archive') {
