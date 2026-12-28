@@ -36,8 +36,12 @@ class _PapersPageState extends State<PapersPage> {
   PaperStatus? _selectedStatus;
   bool _loading = true;
   bool _busyImporting = false;
+  bool _autoImporting = false;
+  String? _autoImportingKey;
+  String? _autoImportLabel;
   String _importStatusText = 'PDF を取り込み中...';
   String? _error;
+  final Set<String> _autoImportAttemptedKeys = {};
 
   @override
   void initState() {
@@ -93,6 +97,7 @@ class _PapersPageState extends State<PapersPage> {
         _totalResults = page.totalResults;
         _loading = false;
       });
+      unawaited(_autoImportMissingPapers());
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -121,6 +126,7 @@ class _PapersPageState extends State<PapersPage> {
         _totalResults = page.totalResults;
         _loading = false;
       });
+      unawaited(_autoImportMissingPapers());
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -170,6 +176,95 @@ class _PapersPageState extends State<PapersPage> {
         : mapped;
   }
 
+  /// Automatically downloads and converts newly added Zotero items that
+  /// don't yet have a linked Saber note (using Zotero attachment or arXiv/PDF URL).
+  Future<void> _autoImportMissingPapers() async {
+    final client = _client;
+    if (client == null || _autoImporting || _busyImporting) return;
+
+    final pending = _items
+        .where(
+          (item) =>
+              item.noteId == null &&
+              !_autoImportAttemptedKeys.contains(item.key),
+        )
+        .toList(growable: false);
+    if (pending.isEmpty) return;
+
+    setState(() {
+      _autoImporting = true;
+      _autoImportLabel = '新着論文を自動取り込み中... (0 / ${pending.length})';
+    });
+
+    try {
+      await FileManager.createFolder('/Papers');
+      for (var i = 0; i < pending.length; i++) {
+        if (!mounted || _busyImporting) break;
+        final item = pending[i];
+        _autoImportAttemptedKeys.add(item.key);
+        setState(() {
+          _autoImportingKey = item.key;
+          _autoImportLabel =
+              '自動取り込み中 (${i + 1} / ${pending.length}): ${item.title}';
+        });
+
+        File? tempPdf;
+        try {
+          tempPdf = await client.downloadPdfToTempFile(item.key);
+          final notePath = _buildUniquePaperPath(item);
+          final ok = await importPdfFileToSaberNote(
+            pdfPath: tempPdf.path,
+            notePath: notePath,
+          );
+          if (!ok) continue;
+
+          final noteId = await WorkersSyncService.instance.ensureNoteIdForPath(
+            '$notePath${Editor.extension}',
+          );
+          if (noteId == null) continue;
+          final updated = await client.updateLink(
+            zoteroKey: item.key,
+            noteId: noteId,
+            includeNoteId: true,
+          );
+          if (!mounted) continue;
+          setState(() {
+            _items = _items
+                .map(
+                  (existing) => existing.key == item.key
+                      ? existing.copyWith(
+                          noteId: updated.noteId,
+                          status: updated.status,
+                          updatedAt: updated.updatedAt,
+                        )
+                      : existing,
+                )
+                .toList(growable: false);
+          });
+        } on PapersException catch (e) {
+          // 404 means no Zotero attachment or downloadable PDF URL; skip quietly.
+          if (e.statusCode != 404) {
+            debugPrint('Auto-import failed for ${item.key}: ${e.message}');
+          }
+        } catch (e) {
+          debugPrint('Auto-import failed for ${item.key}: $e');
+        } finally {
+          if (tempPdf != null) {
+            unawaited(tempPdf.delete().catchError((_) => tempPdf!));
+          }
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _autoImporting = false;
+          _autoImportingKey = null;
+          _autoImportLabel = null;
+        });
+      }
+    }
+  }
+
   Future<void> _cycleStatus(PaperItem item) async {
     final client = _client;
     if (client == null) return;
@@ -213,6 +308,12 @@ class _PapersPageState extends State<PapersPage> {
 
   Future<void> _openOrImportPaper(PaperItem item) async {
     if (_busyImporting) return;
+    if (_autoImportingKey == item.key) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('「${item.title}」は自動取り込み中です')),
+      );
+      return;
+    }
 
     final existingPath = _resolveLocalNotePath(item);
     if (existingPath != null) {
@@ -500,6 +601,28 @@ class _PapersPageState extends State<PapersPage> {
               children: [
                 Column(
                   children: [
+                    if (_autoImporting) ...[
+                      const LinearProgressIndicator(minHeight: 2),
+                      if (_autoImportLabel != null)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 4,
+                          ),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              _autoImportLabel!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                       child: TextField(

@@ -269,8 +269,69 @@ export async function handleListZoteroItems(url: URL, env: Env): Promise<Respons
 }
 
 /**
+ * Tries to resolve a direct PDF URL from a Zotero parent item's arXiv ID,
+ * arXiv URL, DOI, or direct `.pdf` URL (avoids consuming Zotero's 300 MB quota).
+ */
+async function tryFetchFallbackPdf(
+  zoteroKey: string,
+  cfg: { userId: string; apiKey: string },
+): Promise<Response | null> {
+  const itemRes = await fetch(
+    `${ZOTERO_API_BASE}/users/${encodeURIComponent(cfg.userId)}/items/${encodeURIComponent(zoteroKey)}`,
+    { headers: zoteroHeaders(cfg.apiKey) },
+  );
+  if (!itemRes.ok) return null;
+  const item = (await itemRes.json()) as ZoteroRawItem & {
+    data?: ZoteroRawItem['data'] & { archiveID?: string };
+  };
+  const data = item.data ?? {};
+  const arxivId =
+    extractArxivId(data.archiveID) ??
+    extractArxivId(data.url) ??
+    extractArxivId(data.DOI);
+
+  const candidates: Array<{ url: string; source: 'arxiv' | 'url' }> = [];
+  if (arxivId) {
+    candidates.push({ url: `https://arxiv.org/pdf/${arxivId}.pdf`, source: 'arxiv' });
+  }
+  if (
+    typeof data.url === 'string' &&
+    /^https:\/\//i.test(data.url) &&
+    data.url.toLowerCase().split('?')[0].endsWith('.pdf')
+  ) {
+    candidates.push({ url: data.url, source: 'url' });
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const pdfRes = await fetch(candidate.url, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'saber-sync-server/1.0' },
+      });
+      if (!pdfRes.ok || !pdfRes.body) continue;
+      const contentType = pdfRes.headers.get('Content-Type') ?? '';
+      if (!contentType.toLowerCase().includes('pdf')) continue;
+
+      const asciiFallback = `${zoteroKey.replace(/[^A-Za-z0-9._-]/g, '_')}.pdf`;
+      return new Response(pdfRes.body, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'X-Zotero-Pdf-Source': candidate.source,
+          'Content-Disposition': `inline; filename="${asciiFallback}"`,
+        },
+      });
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+/**
  * GET /zotero/items/:key/pdf
- * Streams the first PDF attachment belonging to the Zotero item, if available.
+ * Streams the first PDF attachment belonging to the Zotero item, or falls back
+ * to arXiv / direct HTTPS PDF URL from the parent item metadata.
  */
 export async function handleGetZoteroPdf(zoteroKey: string, env: Env): Promise<Response> {
   const cfg = getZoteroConfig(env);
@@ -295,37 +356,37 @@ export async function handleGetZoteroPdf(zoteroKey: string, env: Env): Promise<R
         child.data?.filename?.toLowerCase().endsWith('.pdf')),
   );
 
-  if (!pdfAttachment) {
-    return Response.json(
-      { error: 'No PDF attachment found for this Zotero item' },
-      { status: 404 },
+  if (pdfAttachment) {
+    const fileRes = await fetch(
+      `${ZOTERO_API_BASE}/users/${encodeURIComponent(cfg.userId)}/items/${encodeURIComponent(pdfAttachment.key)}/file`,
+      {
+        headers: zoteroHeaders(cfg.apiKey),
+        redirect: 'follow',
+      },
     );
+    if (fileRes.ok && fileRes.body) {
+      const filename = pdfAttachment.data?.filename ?? `${zoteroKey}.pdf`;
+      const asciiFallback = `${zoteroKey.replace(/[^A-Za-z0-9._-]/g, '_')}.pdf`;
+      return new Response(fileRes.body, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'X-Zotero-Attachment-Key': pdfAttachment.key,
+          'X-Zotero-Pdf-Source': 'zotero',
+          'Content-Disposition': `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        },
+      });
+    }
   }
 
-  const fileRes = await fetch(
-    `${ZOTERO_API_BASE}/users/${encodeURIComponent(cfg.userId)}/items/${encodeURIComponent(pdfAttachment.key)}/file`,
-    {
-      headers: zoteroHeaders(cfg.apiKey),
-      redirect: 'follow',
-    },
+  // Fallback: fetch directly from arXiv or HTTPS .pdf URL in item metadata.
+  const fallback = await tryFetchFallbackPdf(zoteroKey, cfg);
+  if (fallback) return fallback;
+
+  return Response.json(
+    { error: 'No PDF attachment or downloadable PDF URL found for this Zotero item' },
+    { status: 404 },
   );
-  if (!fileRes.ok || !fileRes.body) {
-    return Response.json(
-      { error: `PDF file is not available in Zotero storage (${fileRes.status})` },
-      { status: fileRes.status === 404 ? 404 : 502 },
-    );
-  }
-
-  const filename = pdfAttachment.data?.filename ?? `${zoteroKey}.pdf`;
-  const asciiFallback = `${zoteroKey.replace(/[^A-Za-z0-9._-]/g, '_')}.pdf`;
-  return new Response(fileRes.body, {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/pdf',
-      'X-Zotero-Attachment-Key': pdfAttachment.key,
-      'Content-Disposition': `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
-    },
-  });
 }
 
 function extractArxivId(input?: string): string | null {
