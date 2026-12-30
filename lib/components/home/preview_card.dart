@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:animations/animations.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:saber/components/canvas/_stroke.dart';
 import 'package:saber/components/canvas/inner_canvas.dart';
@@ -8,6 +9,7 @@ import 'package:saber/components/canvas/invert_widget.dart';
 import 'package:saber/components/home/sync_indicator.dart';
 import 'package:saber/data/constants.dart';
 import 'package:saber/data/extensions/color_extensions.dart';
+import 'package:saber/data/file_manager/_web_file_store.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/is_this_a_test.dart';
 import 'package:saber/data/prefs.dart';
@@ -49,6 +51,19 @@ class _PreviewCardState extends State<PreviewCard> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _loadThumbnail();
+  }
+
+  void _loadThumbnail() {
+    if (kIsWeb) {
+      final bytes = WebFileStore.read(
+        '${widget.filePath}${Editor.extension}.p',
+      );
+      thumbnail.image = (bytes != null && bytes.isNotEmpty)
+          ? MemoryImage(bytes)
+          : null;
+      return;
+    }
 
     final imageFile = FileManager.getFile(
       '${widget.filePath}${Editor.extension}.p',
@@ -70,6 +85,7 @@ class _PreviewCardState extends State<PreviewCard> {
       thumbnail.image = null;
     } else if (event.type == .write) {
       thumbnail.image?.evict();
+      if (kIsWeb) _loadThumbnail();
       thumbnail.markAsChanged();
     } else {
       throw Exception('Unknown file operation type: ${event.type}');
@@ -86,6 +102,7 @@ class _PreviewCardState extends State<PreviewCard> {
     _refreshThumbnailTimer?.cancel();
     _refreshThumbnailTimer = Timer(const Duration(milliseconds: 500), () {
       thumbnail.image?.evict();
+      if (kIsWeb) _loadThumbnail();
       thumbnail.markAsChanged();
     });
   }

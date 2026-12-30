@@ -70,7 +70,7 @@ class WorkersSyncService extends ChangeNotifier {
     try {
       await _storage.write(key: _serverUrlKey, value: url);
       await _storage.write(key: _deviceTokenKey, value: token);
-      if (await _fallbackConfigFile.exists()) {
+      if (!kIsWeb && Platform.isMacOS && await _fallbackConfigFile.exists()) {
         await _fallbackConfigFile.delete();
       }
       return;
@@ -93,7 +93,7 @@ class WorkersSyncService extends ChangeNotifier {
       if (!_isMissingEntitlement(e)) rethrow;
       // Ignore on unsigned macOS builds
     }
-    if (await _fallbackConfigFile.exists()) {
+    if (!kIsWeb && Platform.isMacOS && await _fallbackConfigFile.exists()) {
       await _fallbackConfigFile.delete();
     }
   }

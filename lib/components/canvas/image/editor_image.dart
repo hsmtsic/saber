@@ -15,6 +15,7 @@ import 'package:saber/components/canvas/_asset_cache.dart';
 import 'package:saber/components/canvas/canvas_image.dart';
 import 'package:saber/components/canvas/image/_svg_file_loader.dart';
 import 'package:saber/components/canvas/invert_widget.dart';
+import 'package:saber/data/file_manager/_web_file_store.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/pages/editor/editor.dart';

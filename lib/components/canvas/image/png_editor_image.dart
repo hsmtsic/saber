@@ -35,10 +35,13 @@ class PngEditorImage extends EditorImage {
     File? imageFile;
     if (assetIndex != null) {
       if (inlineAssets == null) {
-        imageFile = FileManager.getFile(
-          '$sbnPath${Editor.extension}.$assetIndex',
-        );
-        bytes = assetCache.get(imageFile);
+        final assetPath = '$sbnPath${Editor.extension}.$assetIndex';
+        if (kIsWeb) {
+          bytes = WebFileStore.read(assetPath);
+        } else {
+          imageFile = FileManager.getFile(assetPath);
+          bytes = assetCache.get(imageFile);
+        }
       } else {
         bytes = inlineAssets[assetIndex];
       }
@@ -51,7 +54,7 @@ class PngEditorImage extends EditorImage {
       bytes = Uint8List(0);
     }
     assert(
-      bytes != null || imageFile != null,
+      kIsWeb || bytes != null || imageFile != null,
       'Either bytes or imageFile must be non-null',
     );
 
@@ -60,8 +63,8 @@ class PngEditorImage extends EditorImage {
       id: json['id'] ?? -1,
       assetCache: assetCache,
       extension: json['e'] ?? '.jpg',
-      imageProvider: bytes != null
-          ? MemoryImage(bytes) as ImageProvider
+      imageProvider: (bytes != null || kIsWeb)
+          ? MemoryImage(bytes ?? Uint8List(0)) as ImageProvider
           : FileImage(imageFile!),
       pageIndex: json['i'] ?? 0,
       pageSize: .infinite,

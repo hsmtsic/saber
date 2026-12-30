@@ -58,7 +58,7 @@ function isValidNoteId(noteId: string): boolean {
 
 function isValidLogicalPath(path: string): boolean {
   if (!path.startsWith('/') || path.length > 512) return false;
-  if (path.includes('\0') || path.includes('..')) return false;
+  if (path.includes('\0') || path.split('/').includes('..')) return false;
   return true;
 }
 
