@@ -35,7 +35,7 @@ class SvgEditorImage extends EditorImage {
     if (svgString != null) {
       svgLoader = SvgStringLoader(svgString);
     } else {
-      svgLoader = SvgFileLoader(svgFile!);
+      svgLoader = createSvgFileLoader(svgFile!);
     }
   }
 
@@ -114,18 +114,20 @@ class SvgEditorImage extends EditorImage {
     return json;
   }
 
-  ({String? string, File? file}) _extractSvg() => switch (svgLoader) {
-    (final SvgStringLoader loader) => (
-      string: loader.provideSvg(null),
-      file: null,
-    ),
-    (final SvgFileLoader loader) => (string: null, file: loader.file),
-    (_) => throw ArgumentError.value(
+  ({String? string, File? file}) _extractSvg() {
+    if (svgLoader case final SvgStringLoader loader) {
+      return (string: loader.provideSvg(null), file: null);
+    }
+    final file = extractSvgFile(svgLoader);
+    if (file != null) {
+      return (string: null, file: file);
+    }
+    throw ArgumentError.value(
       svgLoader,
       'svgLoader',
       'SvgEditorImage.toJson: svgLoader must be a SvgStringLoader or SvgFileLoader',
-    ),
-  };
+    );
+  }
 
   @override
   Future<void> firstLoad() async {

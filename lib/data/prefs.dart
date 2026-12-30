@@ -380,7 +380,7 @@ class Stows {
 
   final shouldCheckForUpdates = PlainStow(
     'shouldCheckForUpdates',
-    FlavorConfig.shouldCheckForUpdatesByDefault && !Platform.isLinux,
+    FlavorConfig.shouldCheckForUpdatesByDefault && !kIsWeb && !Platform.isLinux,
     volatile: !_isOnMainIsolate,
   );
   final shouldAlwaysAlertForUpdates = PlainStow(
@@ -400,7 +400,7 @@ class Stows {
 
   @pragma('vm:platform-const')
   static final isDesktop =
-      Platform.isLinux || Platform.isWindows || Platform.isMacOS;
+      !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS);
 }
 
 /// An [Stow] that transforms the value of another [Stow].

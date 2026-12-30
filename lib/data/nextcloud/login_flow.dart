@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
@@ -30,7 +31,7 @@ class SaberLoginFlow {
     final init = this.init;
     if (init == null) return;
 
-    if (Platform.isMacOS || Platform.isIOS || Platform.isAndroid) {
+    if (!kIsWeb && (Platform.isMacOS || Platform.isIOS || Platform.isAndroid)) {
       // Use FlutterWebAuth2 which returns to Saber when authenticated
       log.info('Opening login link in-app: ${init.login}');
       await FlutterWebAuth2.authenticate(

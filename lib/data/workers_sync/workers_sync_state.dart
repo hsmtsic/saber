@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:saber/data/file_manager/_web_file_store.dart';
+
 enum PendingSyncOpType {
   upsert,
   rename,
@@ -397,6 +400,10 @@ class WorkersSyncState {
 
   /// Atomically writes state JSON via temp file + rename to avoid corruption.
   Future<void> saveToFile(File file) async {
+    if (kIsWeb) {
+      WebFileStore.write('/.workers_sync_state.json', utf8.encode(jsonEncode(toJson())));
+      return;
+    }
     await file.parent.create(recursive: true);
     final tmp = File('${file.path}.tmp');
     await tmp.writeAsString(jsonEncode(toJson()), flush: true);
@@ -405,6 +412,13 @@ class WorkersSyncState {
 
   /// Loads state from [file], returning an empty state if missing.
   static Future<WorkersSyncState> loadFromFile(File file) async {
+    if (kIsWeb) {
+      final bytes = WebFileStore.read('/.workers_sync_state.json');
+      if (bytes == null || bytes.isEmpty) return WorkersSyncState();
+      final raw = utf8.decode(bytes);
+      if (raw.trim().isEmpty) return WorkersSyncState();
+      return WorkersSyncState.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    }
     if (!await file.exists()) return WorkersSyncState();
     final raw = await file.readAsString();
     if (raw.trim().isEmpty) return WorkersSyncState();

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:logging/logging.dart';
 
 /// Parsed real-time event received from the SyncHub Durable Object.
@@ -75,6 +76,9 @@ class WorkersSyncWsClient {
   }
 
   Future<void> connect() async {
+    // Browser WebSocket API cannot set custom Authorization headers;
+    // web clients use HTTP sync until ticket-based WS auth is added.
+    if (kIsWeb) return;
     if (_disposed || _isConnecting || isConnected) return;
     _isConnecting = true;
     _reconnectTimer?.cancel();

@@ -86,7 +86,7 @@ Future<void> appRunner(List<String> args) async {
 
   await Future.wait([
     stows.customDataDir.waitUntilRead().then((_) => FileManager.init()),
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS)
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS))
       windowManager.ensureInitialized(),
     workerManager.init(
       // Fewer isolates in debug mode to avoid slowing down hot reload
@@ -156,7 +156,7 @@ void setLocale() {
 }
 
 void setupBackgroundSync() {
-  if (!Platform.isAndroid && !Platform.isIOS) return;
+  if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
   if (!stows.syncInBackground.loaded) {
     return stows.syncInBackground.addListener(setupBackgroundSync);
   } else {
@@ -314,7 +314,7 @@ class _AppState extends State<App> {
   }
 
   void setupSharingIntent() {
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       final stream = FlutterSharingIntent.instance.sharedFiles;
       _sharingIntentSubscription = stream.listen(
         (files) {

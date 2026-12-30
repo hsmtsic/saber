@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:saber/components/home/sort_button.dart';
+import 'package:saber/data/file_manager/_web_file_store.dart';
 import 'package:saber/data/nextcloud/saber_syncer.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/data/workers_sync/workers_sync_service.dart';
@@ -37,7 +38,8 @@ class FileManager {
   static final fileWriteStream = StreamController<FileOperation>.broadcast();
 
   // TODO(adil192): Implement or remove this
-  static String _sanitisePath(String path) => File(path).path;
+  static String _sanitisePath(String path) =>
+      kIsWeb ? path.replaceAll('\\', '/') : File(path).path;
 
   /// A regex that matches the file names/paths of asset files,
   /// including previews, e.g. `mynote.sbn2.1`.
@@ -71,6 +73,11 @@ class FileManager {
     String? documentsDirectory,
     bool shouldWatchRootDirectory = true,
   }) async {
+    if (kIsWeb) {
+      FileManager.documentsDirectory = documentsDirectory ?? '';
+      await WebFileStore.init();
+      return;
+    }
     FileManager.documentsDirectory =
         documentsDirectory ?? await getDocumentsDirectory();
 
@@ -190,6 +197,10 @@ class FileManager {
   /// Returns the contents of the file at [filePath].
   static Future<Uint8List?> readFile(String filePath, {int retries = 3}) async {
     filePath = _sanitisePath(filePath);
+    if (kIsWeb) {
+      final result = WebFileStore.read(filePath);
+      return (result == null || result.isEmpty) ? null : result;
+    }
 
     Uint8List? result;
     final file = getFile(filePath);
@@ -247,6 +258,22 @@ class FileManager {
 
     await _saveFileAsRecentlyAccessed(filePath);
 
+    if (kIsWeb) {
+      WebFileStore.write(filePath, toWrite, lastModified: lastModified);
+      if (filePath.endsWith(Editor.extension)) {
+        final oldPath =
+            '${filePath.substring(0, filePath.length - Editor.extension.length)}'
+            '${Editor.extensionOldJson}';
+        WebFileStore.delete(oldPath);
+        _removeReferences(oldPath);
+      }
+      broadcastFileWrite(FileOperationType.write, filePath);
+      if (alsoUpload) {
+        WorkersSyncService.instance.onLocalWrite(filePath);
+      }
+      return;
+    }
+
     final file = getFile(filePath);
     await _createFileDirectory(filePath);
     Future writeFuture = Future.wait([
@@ -283,6 +310,10 @@ class FileManager {
 
   static Future<void> createFolder(String folderPath) async {
     folderPath = _sanitisePath(folderPath);
+    if (kIsWeb) {
+      WebFileStore.createFolder(folderPath);
+      return;
+    }
 
     final dir = Directory(documentsDirectory + folderPath);
     await dir.create(recursive: true);
@@ -397,6 +428,41 @@ class FileManager {
 
     if (fromPath == toPath) return toPath;
 
+    if (kIsWeb) {
+      if (WebFileStore.exists(fromPath)) {
+        WebFileStore.move(fromPath, toPath);
+      } else {
+        log.warning('Tried to move non-existent file from $fromPath to $toPath');
+      }
+      if (alsoUpload) {
+        WorkersSyncService.instance.onLocalMove(fromPath, toPath);
+      }
+      _renameReferences(fromPath, toPath);
+      broadcastFileWrite(FileOperationType.delete, fromPath);
+      broadcastFileWrite(FileOperationType.write, toPath);
+      if (alsoMoveAssets && !assetFileRegex.hasMatch(fromPath)) {
+        final assets = <String>[];
+        for (int assetNumber = 0; true; assetNumber++) {
+          if (WebFileStore.exists('$fromPath.$assetNumber')) {
+            assets.add('$assetNumber');
+          } else {
+            break;
+          }
+        }
+        if (WebFileStore.exists('$fromPath.p')) assets.add('p');
+        await Future.wait([
+          for (final assetNumber in assets)
+            moveFile(
+              '$fromPath.$assetNumber',
+              '$toPath.$assetNumber',
+              replaceExistingFile: replaceExistingFile,
+              alsoUpload: alsoUpload,
+            ),
+        ]);
+      }
+      return toPath;
+    }
+
     final fromFile = getFile(fromPath);
     final toFile = getFile(toPath);
     await _createFileDirectory(toPath);
@@ -454,6 +520,33 @@ class FileManager {
     bool alsoDeleteAssets = true,
   }) async {
     filePath = _sanitisePath(filePath);
+
+    if (kIsWeb) {
+      if (!WebFileStore.exists(filePath)) return;
+      WebFileStore.delete(filePath);
+      if (alsoUpload) {
+        WorkersSyncService.instance.onLocalDelete(filePath);
+      }
+      _removeReferences(filePath);
+      broadcastFileWrite(FileOperationType.delete, filePath);
+      if (alsoDeleteAssets && !assetFileRegex.hasMatch(filePath)) {
+        final assets = <int>[];
+        for (int assetNumber = 0; true; assetNumber++) {
+          if (WebFileStore.exists('$filePath.$assetNumber')) {
+            assets.add(assetNumber);
+          } else {
+            break;
+          }
+        }
+        await Future.wait([
+          for (final assetNumber in assets)
+            deleteFile('$filePath.$assetNumber', alsoDeleteAssets: false),
+          if (WebFileStore.exists('$filePath.p'))
+            deleteFile('$filePath.p', alsoDeleteAssets: false),
+        ]);
+      }
+      return;
+    }
 
     final file = getFile(filePath);
     if (!file.existsSync()) return;
@@ -581,12 +674,75 @@ class FileManager {
 
     final List<String> directories = [], files = [];
 
-    final dir = Directory(documentsDirectory + directory);
-    if (!dir.existsSync()) return null;
-
     final int directoryPrefixLength = directory.endsWith('/')
         ? directory.length
         : directory.length + 1; // +1 for the trailing slash
+
+    if (kIsWeb) {
+      if (!WebFileStore.isDirectory(directory)) return null;
+      final allChildren = WebFileStore.listChildren(directory)
+          .map((filePath) {
+            if (WebFileStore.isDirectory(filePath)) return filePath;
+            if (Editor.isReservedPath(filePath)) return null;
+            final isSbn2 = filePath.endsWith(Editor.extension);
+            final isSbn1 = filePath.endsWith(Editor.extensionOldJson);
+            if (!includeExtensions) {
+              if (isSbn2) {
+                return filePath.substring(
+                  0,
+                  filePath.length - Editor.extension.length,
+                );
+              } else if (isSbn1) {
+                return filePath.substring(
+                  0,
+                  filePath.length - Editor.extensionOldJson.length,
+                );
+              } else {
+                return null;
+              }
+            } else if (!includeAssets && !isSbn2 && !isSbn1) {
+              return null;
+            }
+            return filePath;
+          })
+          .whereType<String>()
+          .map((file) => file.substring(directoryPrefixLength))
+          .toList();
+
+      for (final child in allChildren) {
+        if (WebFileStore.isDirectory(directory + child) &&
+            !directories.contains(child)) {
+          directories.add(child);
+        } else if (!includeAssets && assetFileRegex.hasMatch(child)) {
+          // ignore asset
+        } else {
+          files.add(child);
+        }
+      }
+      switch (sortMetric) {
+        case .nameAToZ:
+          directories.sort();
+          files.sort();
+        case .nameZToA:
+          directories.sort((child, other) => -child.compareTo(other));
+          files.sort((child, other) => -child.compareTo(other));
+        case .lastModifiedNewToOld:
+          directories.sort();
+          files.sortByCompare(
+            (child) => lastModified(directory + child + Editor.extension),
+            (date, other) => -date.compareTo(other),
+          );
+        case .lastModifiedOldToNew:
+          directories.sort();
+          files.sortBy(
+            (child) => lastModified(directory + child + Editor.extension),
+          );
+      }
+      return DirectoryChildren(directories, files);
+    }
+
+    final dir = Directory(documentsDirectory + directory);
+    if (!dir.existsSync()) return null;
     final allChildren = await dir
         .list()
         .map((FileSystemEntity entity) {
@@ -723,18 +879,21 @@ class FileManager {
   /// Behaviour is undefined if [filePath] is not a valid path.
   static bool isDirectory(String filePath) {
     filePath = _sanitisePath(filePath);
+    if (kIsWeb) return WebFileStore.isDirectory(filePath);
     final directory = Directory(documentsDirectory + filePath);
     return directory.existsSync();
   }
 
   static bool doesFileExist(String filePath) {
     filePath = _sanitisePath(filePath);
+    if (kIsWeb) return WebFileStore.exists(filePath);
     final file = getFile(filePath);
     return file.existsSync();
   }
 
   static DateTime lastModified(String filePath) {
     filePath = _sanitisePath(filePath);
+    if (kIsWeb) return WebFileStore.lastModified(filePath);
     final file = getFile(filePath);
     if (!file.existsSync()) return DateTime(2023);
     return file.lastModifiedSync();

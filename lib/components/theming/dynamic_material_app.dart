@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:dynamic_color/dynamic_color.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
@@ -33,7 +34,7 @@ class DynamicMaterialApp extends StatefulHookWidget {
   @override
   State<DynamicMaterialApp> createState() => DynamicMaterialAppState();
 
-  static final useYaruTitlebar = Platform.isWindows;
+  static final useYaruTitlebar = !kIsWeb && Platform.isWindows;
 
   static final ValueNotifier<bool> _isFullscreen = ValueNotifier(false);
   static bool get isFullscreen => _isFullscreen.value;
@@ -42,7 +43,7 @@ class DynamicMaterialApp extends StatefulHookWidget {
     _isFullscreen.value = value;
     if (!updateSystem) return;
 
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       windowManager.setFullScreen(value);
     } else {
       SystemChrome.setEnabledSystemUIMode(

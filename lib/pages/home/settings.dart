@@ -550,12 +550,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 SettingsSubtitle(subtitle: t.settings.prefCategories.advanced),
                 if (isSentryAvailable) const SettingsSentryConsent(),
-                if (Platform.isAndroid)
+                if (!kIsWeb && Platform.isAndroid)
                   SettingsDirectorySelector(
                     title: t.settings.prefLabels.customDataDir,
                     icon: Icons.folder,
                   ),
-                if (Platform.isWindows || Platform.isLinux || Platform.isMacOS)
+                if (!kIsWeb &&
+                    (Platform.isWindows ||
+                        Platform.isLinux ||
+                        Platform.isMacOS))
                   SettingsButton(
                     title: t.settings.openDataDir,
                     icon: Icons.folder_open,

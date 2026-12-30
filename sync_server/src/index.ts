@@ -32,8 +32,72 @@ function safeDecodeURIComponent(value: string): string | null {
   }
 }
 
+const ALLOWED_CORS_ORIGINS = new Set([
+  'https://saber.toolzukan.com',
+]);
+
+function isAllowedOrigin(origin: string | null): string | null {
+  if (!origin) return null;
+  if (ALLOWED_CORS_ORIGINS.has(origin)) return origin;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return origin;
+  return null;
+}
+
+function withCorsHeaders(response: Response, origin: string | null): Response {
+  const allowed = isAllowedOrigin(origin);
+  if (!allowed) return response;
+  // WebSocket upgrade responses (101) cannot be cloned cleanly with new Headers.
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  headers.set('Access-Control-Allow-Origin', allowed);
+  headers.set('Vary', 'Origin');
+  headers.set(
+    'Access-Control-Expose-Headers',
+    'X-Content-SHA256, X-Storage-Source, X-Zotero-Pdf-Source, X-Zotero-Attachment-Key',
+  );
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function handleCorsPreflight(origin: string | null): Response {
+  const allowed = isAllowedOrigin(origin);
+  if (!allowed) return new Response(null, { status: 403 });
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Access-Control-Allow-Origin': allowed,
+      'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Content-SHA256',
+      'Access-Control-Max-Age': '86400',
+      'Vary': 'Origin',
+    },
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const origin = request.headers.get('Origin');
+    if (request.method === 'OPTIONS') {
+      return handleCorsPreflight(origin);
+    }
+
+    const response = await handleRequest(request, env);
+    return withCorsHeaders(response, origin);
+  },
+
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<void> {
+    ctx.waitUntil(runNightlyArchive(env));
+  },
+} satisfies ExportedHandler<Env>;
+
+async function handleRequest(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
     const method = request.method;
@@ -176,13 +240,4 @@ export default {
     }
 
     return Response.json({ error: 'Not Found' }, { status: 404 });
-  },
-
-  async scheduled(
-    _controller: ScheduledController,
-    env: Env,
-    ctx: ExecutionContext,
-  ): Promise<void> {
-    ctx.waitUntil(runNightlyArchive(env));
-  },
-} satisfies ExportedHandler<Env>;
+}

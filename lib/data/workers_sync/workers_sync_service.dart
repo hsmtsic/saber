@@ -31,6 +31,7 @@ class WorkersSyncService extends ChangeNotifier {
       File('${FileManager.documentsDirectory}/$_fallbackConfigFileName');
 
   bool _isMissingEntitlement(PlatformException e) =>
+      !kIsWeb &&
       Platform.isMacOS &&
       ((e.details?.toString().contains('-34018') ?? false) ||
           (e.message?.contains('-34018') ?? false) ||
@@ -48,7 +49,7 @@ class WorkersSyncService extends ChangeNotifier {
       // Unsigned macOS builds lack keychain entitlements (-34018).
     }
 
-    if (!Platform.isMacOS) return (url: null, token: null);
+    if (kIsWeb || !Platform.isMacOS) return (url: null, token: null);
 
     try {
       if (await _fallbackConfigFile.exists()) {

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:collapsible/collapsible.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -299,7 +300,8 @@ class _ToolbarState extends State<Toolbar> {
                         ),
                       ),
                       // scrollable on Android and iOS
-                      multiRowsDisplay: !Platform.isAndroid && !Platform.isIOS,
+                      multiRowsDisplay:
+                          kIsWeb || (!Platform.isAndroid && !Platform.isIOS),
                       showUndo: false,
                       showRedo: false,
                       showFontSize: false,
